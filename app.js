@@ -1,0 +1,2729 @@
+// ============================================================================
+// 國小國語生字學習站 — 完整互動邏輯 (app.js)
+// ============================================================================
+
+(function () {
+  "use strict";
+
+  const STORAGE_KEY = "kc_study_state_v1";
+
+  // 預設狀態
+  const defaultPersisted = {
+    pub: "康軒版",
+    grade: "二年級",
+    selectedLessons: ["k2-1"],
+    tab: "overview",
+    showWordZy: false,
+    ttsEnabled: true,
+    strokeIncludeRead: true,
+    strokeOnlyMistakes: false,
+    strokeMode: "play", // 'play' | 'test'
+    strokeGhost: true,
+    strokeAutoPlay: true,
+    strokeSfx: true,
+    strokeBrushSfx: false,
+    strokeStars: {},     // { char: 1..3 }
+    strokeMistakes: {},  // { char: count }
+    savedWorksheets: [],
+    savedSentences: []
+  };
+
+  function loadPersisted() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return { ...defaultPersisted };
+      const parsed = JSON.parse(raw);
+      return {
+        ...defaultPersisted,
+        ...parsed,
+        strokeStars: parsed.strokeStars || {},
+        strokeMistakes: parsed.strokeMistakes || {},
+        savedWorksheets: parsed.savedWorksheets || [],
+        savedSentences: parsed.savedSentences || []
+      };
+    } catch (_) {
+      return { ...defaultPersisted };
+    }
+  }
+
+  function savePersisted() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        pub: state.pub,
+        grade: state.grade,
+        selectedLessons: state.selectedLessons,
+        tab: state.tab,
+        showWordZy: state.showWordZy,
+        ttsEnabled: state.ttsEnabled,
+        strokeIncludeRead: state.strokeIncludeRead,
+        strokeOnlyMistakes: state.strokeOnlyMistakes,
+        strokeMode: state.strokeMode,
+        strokeGhost: state.strokeGhost,
+        strokeAutoPlay: state.strokeAutoPlay,
+        strokeSfx: state.strokeSfx,
+        strokeBrushSfx: state.strokeBrushSfx,
+        strokeStars: state.strokeStars,
+        strokeMistakes: state.strokeMistakes,
+        savedWorksheets: state.savedWorksheets,
+        savedSentences: state.savedSentences
+      }));
+    } catch (_) {}
+  }
+
+  const state = {
+    ...loadPersisted(),
+    panelOpen: true,
+    searchQuery: "",
+    activeCharIdx: 0,
+    showDef: false,
+    idiomModalKey: null,
+
+    // Stroke Practice runtime
+    strokeCustomChars: null, // array of chars when launched from custom editor
+    strokeCharIdx: 0,
+    strokeStep: 0,
+    strokeErrorsOnChar: 0,
+    strokeErrorsOnStep: 0,
+    strokeShowHint: false,
+    strokeCompleted: false,
+    strokeMsg: "請跟著筆順在田字格裡寫寫看！",
+    strokeMsgType: "", // '' | 'ok' | 'err'
+    strokeUserStrokes: [], // for freehand mode
+    strokeAnimTimer: null,
+    strokeLessonPlaying: false,
+
+    // Quiz runtime
+    quizSub: "radical", // 'radical' | 'handwrite' | 'idiom' | 'zhuyin'
+    quizHideZy: false,
+    quizQuestions: [],
+    quizIdx: 0,
+    quizScore: 0,
+    quizAnswered: false,
+    quizPicked: null,
+    quizHwRevealed: false,
+    quizHwDataUrl: "",
+
+    // Print Worksheet runtime
+    printType: "vocab", // 'vocab' | 'radical' | 'stroke' | 'poly' | 'homo' | 'idiom'
+    printBlankGrid: false,
+    printStrokeFull: false,
+    printIncludeAns: true,
+    printAnsOnly: false,
+    printIdiomZy: true,
+
+    // Custom Worksheet Editor runtime
+    editSub: "vocab", // 'vocab' | 'circle' | 'stroke' | 'poly' | 'homo'
+    editTitle: "自編生字語詞練習卷",
+    editInput: "希望 座位 課本 老師 故事 用力 微笑 快樂",
+    editGridSize: "lg", // 'lg' (2cm) | 'sm' (1.5cm)
+    editCellStates: {}, // key "wordIdx-charIdx" => 0:showAll, 1:blankChar, 2:blankZy, 3:blankAll
+
+    // Custom Pattern Sentence Editor runtime
+    sentTitle: "照樣寫短語與造句練習卷",
+    sentShowZy: false,
+    sentPhraseInput: "（閃閃發光）的（星星）\n（開開心心）地（去上學）\n在（操場上）（快樂地奔跑）",
+    sentMakeInput: "一……就……\n不但……而且……\n自從（升上二年級），我就（每天自己整理書包）。"
+  };
+
+  // ==========================================================================
+  // Utilities: HTML Escape, Zhuyin Vertical Rendering, TTS & Web Audio SFX
+  // ==========================================================================
+  function esc(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function renderZhuyin(zy, size = "md") {
+    if (!zy) return "";
+    const trimmed = zy.trim();
+    const isLight = trimmed.startsWith("˙");
+    let body = isLight ? trimmed.slice(1) : trimmed;
+    let tone = "";
+    const last = body.slice(-1);
+    if (last === "ˊ" || last === "ˇ" || last === "ˋ") {
+      tone = last;
+      body = body.slice(0, -1);
+    }
+    const chars = [...body].map((ch) => `<i>${esc(ch)}</i>`).join("");
+    const dotHtml = isLight ? `<span class="kc-zv-dot">˙</span>` : "";
+    const toneHtml = tone ? `<span class="kc-zv-tone">${esc(tone)}</span>` : "";
+    return `<span class="kc-zv sz-${size}" aria-label="${esc(trimmed)}"><span class="kc-zv-col">${dotHtml}${chars}</span>${toneHtml}</span>`;
+  }
+
+  function renderWordWithZy(word, zyStr, showZy, size = "sm") {
+    if (!showZy || !zyStr) return esc(word);
+    const chars = [...word];
+    const syls = zyStr.trim().split(/\s+/);
+    return chars
+      .map((ch, idx) => {
+        const z = syls[idx] || "";
+        return `<span class="kc-char-with-zy"><span>${esc(ch)}</span>${z ? renderZhuyin(z, size) : ""}</span>`;
+      })
+      .join("");
+  }
+
+  function getCharZhuyin(ch) {
+    if (CHAR_DB[ch] && CHAR_DB[ch].z) return CHAR_DB[ch].z;
+    if (typeof EXTRA_ZHUYIN !== "undefined" && EXTRA_ZHUYIN[ch]) return EXTRA_ZHUYIN[ch];
+    return "";
+  }
+
+  function renderTextAutoZy(text, showZy, size = "sm") {
+    if (!showZy) return esc(text);
+    return [...text]
+      .map((ch) => {
+        const z = getCharZhuyin(ch);
+        if (!z) return esc(ch);
+        return `<span class="kc-char-with-zy"><span>${esc(ch)}</span>${renderZhuyin(z, size)}</span>`;
+      })
+      .join("");
+  }
+
+  // Web Speech API (zh-TW)
+  function speakText(text) {
+    if (!("speechSynthesis" in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = "zh-TW";
+      u.rate = 0.86;
+      u.pitch = 1.05;
+      const voices = window.speechSynthesis.getVoices() || [];
+      const tw = voices.find((v) => /zh[-_]TW/i.test(v.lang)) || voices.find((v) => /zh/i.test(v.lang));
+      if (tw) u.voice = tw;
+      window.speechSynthesis.speak(u);
+    } catch (_) {}
+  }
+
+  // Web Audio API Chimes & Paper Brush Sound
+  let audioCtx = null;
+  function getAudioCtx() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  function playChime(type) {
+    if (!state.strokeSfx) return;
+    const ctx = getAudioCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes =
+      type === "win" ? [523.25, 659.25, 783.99, 1046.5] :
+      type === "ok"  ? [587.33, 880] :
+      [260, 210];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type === "err" ? "triangle" : "sine";
+      osc.frequency.setValueAtTime(freq, now + i * 0.08);
+      gain.gain.setValueAtTime(0.001, now + i * 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + i * 0.08 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.08 + (type === "win" ? 0.28 : 0.16));
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.08);
+      osc.stop(now + i * 0.08 + 0.3);
+    });
+  }
+
+  let lastBrushTime = 0;
+  function playBrushTick() {
+    if (!state.strokeBrushSfx) return;
+    const nowMs = performance.now();
+    if (nowMs - lastBrushTime < 55) return;
+    lastBrushTime = nowMs;
+    const ctx = getAudioCtx();
+    if (!ctx) return;
+    const len = Math.floor(ctx.sampleRate * 0.045);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * 0.22;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = 1800;
+    filter.Q.value = 1.4;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.045);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start();
+  }
+
+  // ==========================================================================
+  // Curriculum Helpers
+  // ==========================================================================
+  function getGradeLessons() {
+    return (CURRICULUM[state.pub] && CURRICULUM[state.pub][state.grade]) || [];
+  }
+
+  function getSelectedLessonsList() {
+    const all = getGradeLessons();
+    const picked = all.filter((l) => state.selectedLessons.includes(l.id));
+    return picked.length ? picked : all.slice(0, 1);
+  }
+
+  function getActiveCharEntries(includeRead = true) {
+    const lessons = getSelectedLessonsList();
+    const list = [];
+    const seen = new Set();
+    lessons.forEach((lesson) => {
+      lesson.chars.forEach((ch) => {
+        if (!seen.has(ch) && CHAR_DB[ch]) {
+          seen.add(ch);
+          list.push({ char: ch, isRead: false, lesson });
+        }
+      });
+      if (includeRead) {
+        lesson.read.forEach((ch) => {
+          if (!seen.has(ch) && CHAR_DB[ch]) {
+            seen.add(ch);
+            list.push({ char: ch, isRead: true, lesson });
+          }
+        });
+      }
+    });
+    return list;
+  }
+
+  function getStrokeQueue() {
+    if (state.strokeCustomChars && state.strokeCustomChars.length) {
+      return state.strokeCustomChars.map((ch) => ({
+        char: ch,
+        isRead: false,
+        custom: true,
+        info: CHAR_DB[ch] || { c: ch, z: "", r: "自訂", rz: "", s: (STROKE_DB[ch] || []).length || 0, w: [], homo: [], idioms: [], def: [] }
+      }));
+    }
+    let list = getActiveCharEntries(state.strokeIncludeRead).map((item) => ({
+      ...item,
+      info: CHAR_DB[item.char]
+    }));
+    if (state.strokeOnlyMistakes) {
+      const filtered = list.filter((it) => (state.strokeMistakes[it.char] || 0) > 0);
+      if (filtered.length) list = filtered;
+    }
+    return list;
+  }
+
+  function getTotalStars() {
+    return Object.values(state.strokeStars).reduce((a, b) => a + b, 0);
+  }
+
+  function findCharAppearances(ch) {
+    const hits = [];
+    Object.entries(CURRICULUM).forEach(([pub, grades]) => {
+      Object.entries(grades).forEach(([grade, lessons]) => {
+        lessons.forEach((l) => {
+          if (l.chars.includes(ch)) hits.push({ pub, grade, lesson: l, kind: "生字" });
+          else if (l.read.includes(ch)) hits.push({ pub, grade, lesson: l, kind: "認讀字" });
+        });
+      });
+    });
+    return hits;
+  }
+
+  // ==========================================================================
+  // Cute SVG Mascot (Warm Taiwanese Stationery Style Girl Portrait)
+  // ==========================================================================
+  const MASCOT_SVG = `
+    <svg viewBox="0 0 64 64" width="50" height="50" aria-hidden="true">
+      <circle cx="32" cy="32" r="32" fill="#f9ece8"/>
+      <path d="M13 38 C13 18, 22 10, 32 10 C42 10, 51 18, 51 38 L53 56 L11 56 Z" fill="#5b4640"/>
+      <path d="M18 54 C20 46, 44 46, 46 54 L48 64 L16 64 Z" fill="#96d6d4"/>
+      <path d="M27 49 L32 55 L37 49 Z" fill="#ffffff"/>
+      <circle cx="32" cy="33" r="14.5" fill="#fde2d2"/>
+      <path d="M17 31 C18 19, 25 14, 32 14 C39 14, 46 19, 47 31 C43 26, 38 24, 33 24 C27 24, 21 26, 17 31 Z" fill="#5b4640"/>
+      <rect x="39" y="19" width="7" height="3.2" rx="1.6" transform="rotate(18 42 20)" fill="#eb57ad"/>
+      <circle cx="26.5" cy="34.5" r="1.9" fill="#3d3131"/>
+      <circle cx="37.5" cy="34.5" r="1.9" fill="#3d3131"/>
+      <circle cx="27.2" cy="33.8" r="0.6" fill="#fff"/>
+      <circle cx="38.2" cy="33.8" r="0.6" fill="#fff"/>
+      <ellipse cx="22.5" cy="38" rx="2.8" ry="1.6" fill="#f5a5a5" opacity="0.7"/>
+      <ellipse cx="41.5" cy="38" rx="2.8" ry="1.6" fill="#f5a5a5" opacity="0.7"/>
+      <path d="M29 40 Q32 43.2 35 40" stroke="#a65249" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+    </svg>
+  `;
+
+  // ==========================================================================
+  // Main Render Function
+  // ==========================================================================
+  function render() {
+    const root = document.getElementById("kc-root");
+    if (!root) return;
+
+    const lessons = getGradeLessons();
+    const selectedLessons = getSelectedLessonsList();
+    const mistakeCount = Object.values(state.strokeMistakes).filter((n) => n > 0).length;
+
+    root.innerHTML = `
+      <div class="kc-app">
+        <div class="kc-top-strip kc-no-print">
+          國小國語生字・注音・部首・筆順・成語與練習卷 <strong>快樂自主學習站</strong>
+        </div>
+
+        <div class="kc-wrap">
+          ${renderHeader()}
+          ${state.searchQuery.trim() ? renderSearchPanel() : ""}
+          ${renderSelectorPanel(lessons, selectedLessons)}
+          ${renderTabsRow()}
+
+          <main id="kc-main-view">
+            ${state.tab === "overview" ? renderOverviewTab(selectedLessons) : ""}
+            ${state.tab === "stroke" ? renderStrokeTab(mistakeCount) : ""}
+            ${state.tab === "quiz" ? renderQuizTab() : ""}
+            ${state.tab === "print" ? renderPrintTab(selectedLessons) : ""}
+            ${state.tab === "edit" ? renderEditTab() : ""}
+            ${state.tab === "sent" ? renderSentTab() : ""}
+          </main>
+
+          <footer class="kc-footer kc-no-print">
+            國小國語生字學習站・支援南一、康軒、翰林一至六年級生字總覽、筆順描紅、部首成語小測驗與 A4 練習卷列印。練習紀錄自動儲存在此瀏覽器中。
+          </footer>
+        </div>
+
+        ${state.idiomModalKey ? renderIdiomModal(state.idiomModalKey) : ""}
+      </div>
+    `;
+
+    bindEvents();
+
+    // Post-render canvas initialization
+    if (state.tab === "stroke") {
+      initStrokeCanvas();
+    } else if (state.tab === "quiz" && state.quizSub === "handwrite" && !state.quizHwRevealed) {
+      initQuizHandwriteCanvas();
+    }
+  }
+
+  function renderHeader() {
+    const totalStars = getTotalStars();
+    return `
+      <header class="kc-header kc-no-print">
+        <div class="kc-brand" id="kc-brand-home" title="回到生字總覽">
+          <div class="kc-avatar">${MASCOT_SVG}</div>
+          <div>
+            <h1 class="kc-brand-title">國語生字學習站</h1>
+            <div class="kc-brand-sub">基本功打底練習・陪孩子快樂學國語</div>
+            <div class="kc-brand-en">KIDS CHINESE E-LEARNING</div>
+          </div>
+        </div>
+
+        <div class="kc-header-right">
+          <button type="button" class="kc-dict-badge" id="kc-dict-focus" title="查國字">字</button>
+          <div class="kc-search-box">
+            <span class="kc-search-icon">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            </span>
+            <input
+              type="text"
+              id="kc-search-input"
+              class="kc-search-input"
+              placeholder="查國字（例如：愛、年、為）"
+              value="${esc(state.searchQuery)}"
+              autocomplete="off"
+            />
+            <button type="button" id="kc-search-clear" class="kc-search-clear ${state.searchQuery ? "show" : ""}" aria-label="清除搜尋">✕</button>
+          </div>
+          <span class="kc-star-pill" title="筆順練習累計星星">★ ${totalStars} 顆星</span>
+          <span class="kc-sem-pill">115上</span>
+        </div>
+      </header>
+    `;
+  }
+
+  function renderSelectorPanel(lessons, selectedLessons) {
+    if (!state.panelOpen) {
+      const summary = selectedLessons.map((l) => l.title).join("、");
+      return `
+        <div class="kc-compact-bar kc-no-print">
+          <div class="kc-compact-info">
+            <span class="kc-step-num s1">1</span>
+            <span>範圍：${esc(state.pub)}・${esc(state.grade)}（${esc(summary)}）</span>
+          </div>
+          <button type="button" class="kc-mini-btn" id="kc-toggle-panel">重選版本／課次 ▾</button>
+        </div>
+      `;
+    }
+
+    const pubs = ["南一版", "康軒版", "翰林版"];
+    const grades = ["一年級", "二年級", "三年級", "四年級", "五年級", "六年級"];
+
+    return `
+      <section class="kc-panel kc-no-print" aria-label="課程選擇區">
+        <div class="kc-panel-row">
+          <div class="kc-step-label">
+            <span class="kc-step-num s1">1</span>
+            <span>選版本、年級</span>
+          </div>
+          <div class="kc-controls-wrap">
+            <div class="kc-seg" role="group" aria-label="教科書版本">
+              ${pubs.map((p) => `<button type="button" data-pub="${p}" class="${state.pub === p ? "active" : ""}">${p}</button>`).join("")}
+            </div>
+            <div class="kc-seg" role="group" aria-label="年級">
+              ${grades.map((g) => `<button type="button" data-grade="${g}" class="${state.grade === g ? "active" : ""}">${g}</button>`).join("")}
+            </div>
+          </div>
+        </div>
+
+        <div class="kc-panel-row">
+          <div class="kc-step-label">
+            <span class="kc-step-num s2">2</span>
+            <span>選課次</span>
+          </div>
+          <div class="kc-controls-wrap" style="flex-direction:column; align-items:flex-start;">
+            <div class="kc-lesson-pills">
+              ${lessons.map((l) => {
+                const isSel = state.selectedLessons.includes(l.id);
+                return `<button type="button" class="kc-lesson-btn ${isSel ? "selected" : ""}" data-lesson="${l.id}">${isSel ? "✓ " : ""}${esc(l.title)}</button>`;
+              }).join("")}
+            </div>
+            <div class="kc-lesson-actions">
+              <button type="button" class="kc-mini-btn" id="kc-lesson-all">全選</button>
+              <button type="button" class="kc-mini-btn" id="kc-lesson-clear">清除</button>
+              <button type="button" class="kc-mini-btn primary" id="kc-lesson-done">完成</button>
+              <span class="kc-lesson-count">已選 ${selectedLessons.length} 課</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderTabsRow() {
+    const tabs = [
+      { id: "overview", label: "生字總覽" },
+      { id: "stroke", label: "筆順練習" },
+      { id: "quiz", label: "小測驗" },
+      { id: "print", label: "匯出練習卷" },
+      { id: "edit", label: "自編生字語詞練習" },
+      { id: "sent", label: "自編照樣造句" }
+    ];
+    return `
+      <nav class="kc-tabs-row kc-no-print" aria-label="功能選單">
+        <div class="kc-step-label" style="padding-top:0; min-width:auto;">
+          <span class="kc-step-num s3">3</span>
+          <span>選功能</span>
+        </div>
+        <div class="kc-tabs">
+          ${tabs.map((t) => `<button type="button" class="kc-tab-btn ${state.tab === t.id ? "active" : ""}" data-tab="${t.id}">${t.label}</button>`).join("")}
+        </div>
+      </nav>
+    `;
+  }
+
+  // ==========================================================================
+  // Global Character Search Panel (查國字)
+  // ==========================================================================
+  function renderSearchPanel() {
+    const q = state.searchQuery.trim();
+    const chars = [...q].filter((c) => /[\u4e00-\u9fff]/.test(c));
+    const target = chars[0] || "";
+    const info = target ? CHAR_DB[target] : null;
+
+    if (!target) {
+      return `
+        <section class="kc-search-panel kc-no-print">
+          <div class="kc-search-head">
+            <strong>查國字</strong>
+            <button type="button" class="kc-mini-btn" id="kc-close-search">關閉</button>
+          </div>
+          <p style="margin:0; color:var(--kc-muted);">請輸入想要查詢的國字（例如：愛、年、為、望、書、樂）。</p>
+        </section>
+      `;
+    }
+
+    if (!info) {
+      const quickSamples = ["愛", "年", "希", "望", "書", "為", "樂", "學"].map((ch) =>
+        `<button type="button" class="kc-mini-btn" data-quick-search="${ch}">${ch}</button>`
+      ).join(" ");
+      return `
+        <section class="kc-search-panel kc-no-print">
+          <div class="kc-search-head">
+            <strong>01 查「${esc(target)}」</strong>
+            <button type="button" class="kc-mini-btn" id="kc-close-search">關閉</button>
+          </div>
+          <p style="margin:0 0 12px;">課本資料庫目前尚未收錄「${esc(target)}」，但你仍然可以立刻進筆順畫板描紅練習！</p>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <button type="button" class="kc-btn accent" data-jump-custom-stroke="${esc(target)}">✎ 用「${esc(target)}」練描紅筆順</button>
+            <span style="color:var(--kc-muted); font-size:13px;">或試試查這些字：</span>
+            ${quickSamples}
+          </div>
+        </section>
+      `;
+    }
+
+    const appearances = findCharAppearances(target);
+    const sameRadical = Object.values(CHAR_DB).filter((c) => c.r === info.r && c.c !== target);
+
+    return `
+      <section class="kc-search-panel kc-no-print">
+        <div class="kc-search-head">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <span class="kc-lesson-badge">01 查「${esc(target)}」</span>
+            <span style="font-size:12px; color:var(--kc-muted); font-family:var(--kc-font-mono);">CHARACTER DICTIONARY</span>
+          </div>
+          <button type="button" class="kc-mini-btn" id="kc-close-search">關閉查詢</button>
+        </div>
+
+        <div class="kc-detail-top">
+          <div class="kc-detail-hero">
+            <div class="kc-tian sm"><span class="kc-tian-char">${esc(info.c)}</span></div>
+            ${renderZhuyin(info.z, "xl")}
+          </div>
+          <div class="kc-detail-info">
+            <div class="kc-meta-pills">
+              <span class="kc-pill">部首 ${esc(info.r)} ${esc(info.rz)} 部</span>
+              <span class="kc-pill">筆畫 ${info.s} 畫</span>
+              <button type="button" class="kc-pill action-btn" data-speak="${esc(info.c)}">🔊 聽讀音</button>
+              <button type="button" class="kc-pill stroke-jump" data-jump-custom-stroke="${esc(info.c)}">✎ 練筆順</button>
+            </div>
+            <div class="kc-words-list" style="margin-bottom:10px;">
+              ${info.w.map(([w, z]) => `<button type="button" class="kc-word-chip" data-speak="${esc(w)}">${renderWordWithZy(w, z, true, "sm")}</button>`).join("")}
+            </div>
+            <div style="font-size:14px; color:var(--kc-ink);">${info.def.map((d, i) => `${i + 1}. ${esc(d)}`).join("　")}</div>
+          </div>
+        </div>
+
+        <div class="kc-info-section">
+          <div class="kc-sec-label">出現在這些課本（${appearances.length} 處）</div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px;">
+            ${appearances.map((a) => `
+              <button type="button" class="kc-mini-btn" data-jump-lesson="${esc(a.pub)}|${esc(a.grade)}|${esc(a.lesson.id)}|${esc(target)}">
+                ${esc(a.pub)} ${esc(a.grade)}・${esc(a.lesson.title)}（${a.kind}）
+              </button>
+            `).join("")}
+          </div>
+        </div>
+
+        ${sameRadical.length ? `
+          <div class="kc-info-section">
+            <div class="kc-sec-label">部首也是「${esc(info.r)}」的課本生字（${sameRadical.length} 個）</div>
+            <div style="display:flex; flex-wrap:wrap; gap:8px;">
+              ${sameRadical.map((c) => `
+                <button type="button" class="kc-word-chip" data-quick-search="${esc(c.c)}">
+                  <span>${esc(c.c)}</span>${renderZhuyin(c.z, "sm")}
+                </button>
+              `).join("")}
+            </div>
+          </div>
+        ` : ""}
+      </section>
+    `;
+  }
+
+  // ==========================================================================
+  // Tab 1: 生字總覽
+  // ==========================================================================
+  function renderOverviewTab(selectedLessons) {
+    const entries = getActiveCharEntries(true);
+    if (!entries.length) return `<p>請至少選擇一課開始學習。</p>`;
+    if (state.activeCharIdx >= entries.length) state.activeCharIdx = 0;
+
+    const current = entries[state.activeCharIdx];
+    const info = CHAR_DB[current.char];
+    const lesson = current.lesson;
+    const totalReg = selectedLessons.reduce((acc, l) => acc + l.chars.length, 0);
+    const totalRead = selectedLessons.reduce((acc, l) => acc + l.read.length, 0);
+    const allLessonCharsText = entries.map((e) => e.char).join("、");
+
+    return `
+      <div class="kc-toolbar-right">
+        <div class="kc-toggle-group">
+          <span>造詞、成語注音</span>
+          <div class="kc-seg">
+            <button type="button" data-word-zy="on" class="${state.showWordZy ? "active" : ""}">開</button>
+            <button type="button" data-word-zy="off" class="${!state.showWordZy ? "active" : ""}">關</button>
+          </div>
+        </div>
+        <div class="kc-toggle-group">
+          <span>朗讀</span>
+          <div class="kc-seg">
+            <button type="button" data-tts="on" class="${state.ttsEnabled ? "active" : ""}">開</button>
+            <button type="button" data-tts="off" class="${!state.ttsEnabled ? "active" : ""}">關</button>
+          </div>
+        </div>
+      </div>
+
+      <section class="kc-lesson-card">
+        <div class="kc-lesson-head">
+          <div class="kc-lesson-title-wrap">
+            <span class="kc-lesson-badge">${esc(selectedLessons.length === 1 ? lesson.tag : `${state.grade}・已選 ${selectedLessons.length} 課`)}</span>
+            <h2 class="kc-lesson-h2">${esc(selectedLessons.length === 1 ? lesson.title.replace(/^[一二三四五六七八九十]+、/, "") : selectedLessons.map((l) => l.title).join(" / "))}</h2>
+          </div>
+          <div class="kc-lesson-meta">
+            <span>生字 ${totalReg}・認讀字 ${totalRead}</span>
+            ${state.ttsEnabled ? `<button type="button" class="kc-mini-btn primary" data-speak="${esc(allLessonCharsText)}">▶ 全課朗讀</button>` : ""}
+          </div>
+        </div>
+
+        <div class="kc-char-strip" role="listbox" aria-label="生字列表">
+          ${entries.map((entry, idx) => {
+            const stars = state.strokeStars[entry.char] || 0;
+            return `
+              <button
+                type="button"
+                class="kc-char-tile ${entry.isRead ? "is-read" : ""} ${idx === state.activeCharIdx ? "active" : ""}"
+                data-char-idx="${idx}"
+                title="${esc(entry.char)}（${entry.isRead ? "認讀字" : "生字"}）"
+              >
+                ${esc(entry.char)}
+                ${stars >= 3 ? `<span class="kc-tile-star" title="已獲得三顆星">★</span>` : ""}
+              </button>
+            `;
+          }).join("")}
+        </div>
+
+        <div class="kc-pager" style="margin-top:6px; margin-bottom:16px;">
+          <button type="button" class="kc-pager-btn" id="kc-prev-char-top" ${state.activeCharIdx === 0 ? "disabled" : ""}>‹ 上一字</button>
+          <span class="kc-pager-num">${state.activeCharIdx + 1} / ${entries.length}</span>
+          <button type="button" class="kc-pager-btn" id="kc-next-char-top" ${state.activeCharIdx >= entries.length - 1 ? "disabled" : ""}>下一字 ›</button>
+        </div>
+
+        <article class="kc-detail-card ${current.isRead ? "is-read" : ""}">
+          <div class="kc-detail-top">
+            <div class="kc-detail-hero">
+              <div class="kc-tian ${current.isRead ? "is-read" : ""}">
+                <span class="kc-tian-char">${esc(info.c)}</span>
+              </div>
+              ${renderZhuyin(info.z, "xl")}
+            </div>
+
+            <div class="kc-detail-info">
+              <div class="kc-meta-pills">
+                ${current.isRead ? `<span class="kc-pill read-badge">認讀字</span>` : `<span class="kc-pill">課本生字</span>`}
+                <span class="kc-pill">部首 ${esc(info.r)} ${esc(info.rz)} 部</span>
+                <span class="kc-pill">筆畫 ${info.s} 畫</span>
+                ${state.ttsEnabled ? `<button type="button" class="kc-pill action-btn" data-speak="${esc(info.c)}，${esc(info.w[0] ? info.w[0][0] : "")}">🔊 聽這個字的讀音</button>` : ""}
+                <button type="button" class="kc-pill stroke-jump" data-jump-stroke="${esc(info.c)}">✎ 練筆順</button>
+              </div>
+
+              ${info.poly && info.poly.length ? `
+                <div class="kc-info-section" style="margin-top:10px; padding-top:10px;">
+                  <div class="kc-sec-label">多音字</div>
+                  <div class="kc-poly-box">
+                    ${info.poly.map((p) => `
+                      <div class="kc-poly-row">
+                        <span class="kc-poly-zy">${esc(p.z)}</span>
+                        <strong>${p.words.map((w) => `<span style="cursor:pointer; text-decoration:underline dotted;" data-speak="${esc(w)}">${esc(w)}</span>`).join("、")}</strong>
+                        <span style="color:var(--kc-muted);">${esc(p.mean)}</span>
+                      </div>
+                    `).join("")}
+                  </div>
+                </div>
+              ` : ""}
+
+              <div class="kc-info-section">
+                <div class="kc-sec-label">造詞</div>
+                <div class="kc-words-list">
+                  ${info.w.map(([w, z]) => `
+                    <button type="button" class="kc-word-chip" data-speak="${esc(w)}" title="點擊朗讀「${esc(w)}」">
+                      ${renderWordWithZy(w, z, state.showWordZy, "sm")}
+                    </button>
+                  `).join("")}
+                </div>
+              </div>
+
+              ${info.homo && info.homo.length ? `
+                <div class="kc-info-section">
+                  <div class="kc-sec-label">同音字</div>
+                  <div class="kc-words-list">
+                    ${info.homo.map(([h, ex]) => `
+                      <span class="kc-homo-chip">
+                        <strong>${esc(h)}</strong>
+                        <span style="color:var(--kc-muted);">（${esc(ex)}）</span>
+                      </span>
+                    `).join("")}
+                  </div>
+                </div>
+              ` : ""}
+
+              ${info.idioms && info.idioms.length ? `
+                <div class="kc-info-section">
+                  <div class="kc-sec-label">成語（點擊看詳細意思與例句）</div>
+                  <div class="kc-words-list">
+                    ${info.idioms.map((idKey) => {
+                      const idm = IDIOM_DB[idKey];
+                      if (!idm) return "";
+                      return `
+                        <button type="button" class="kc-idiom-btn" data-open-idiom="${esc(idKey)}">
+                          ${renderWordWithZy(idm.t, idm.z.join(" "), state.showWordZy, "sm")}
+                        </button>
+                      `;
+                    }).join("")}
+                  </div>
+                </div>
+              ` : ""}
+
+              <div class="kc-info-section">
+                <button type="button" class="kc-mini-btn" id="kc-toggle-def">
+                  ${state.showDef ? "收起字義 ▴" : "看字義 ▾"}
+                </button>
+                ${state.showDef ? `
+                  <div class="kc-def-box">
+                    <ol>${info.def.map((d) => `<li>${esc(d)}</li>`).join("")}</ol>
+                  </div>
+                ` : ""}
+              </div>
+            </div>
+          </div>
+        </article>
+      </section>
+    `;
+  }
+
+  // ==========================================================================
+  // Idiom Detail Modal
+  // ==========================================================================
+  function renderIdiomModal(key) {
+    const idm = IDIOM_DB[key];
+    if (!idm) return "";
+    return `
+      <div class="kc-modal-backdrop" id="kc-modal-backdrop">
+        <div class="kc-modal" role="dialog" aria-modal="true" aria-label="${esc(idm.t)}">
+          <div class="kc-modal-head">
+            <div style="display:flex; align-items:center; gap:8px; font-family:var(--kc-font-kai); font-size:28px; font-weight:700;">
+              ${renderWordWithZy(idm.t, idm.z.join(" "), true, "md")}
+            </div>
+            <button type="button" class="kc-modal-close" id="kc-modal-close" aria-label="關閉">✕</button>
+          </div>
+          <div class="kc-btn-row" style="margin-top:0;">
+            <button type="button" class="kc-mini-btn primary" data-speak="${esc(idm.t)}">▶ 念成語</button>
+            <button type="button" class="kc-mini-btn" data-speak="${esc(idm.t)}。意思是：${esc(idm.m)} 例句：${esc(idm.e)}">▶ 聽完整語音（意思、例句）</button>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:12px; margin-top:14px;">
+            <div>
+              <div class="kc-sec-label">意思</div>
+              <div>${esc(idm.m)}</div>
+            </div>
+            <div>
+              <div class="kc-sec-label">詳細說明</div>
+              <div style="color:var(--kc-ink);">${esc(idm.d)}</div>
+            </div>
+            <div>
+              <div class="kc-sec-label">例句</div>
+              <div style="background:var(--kc-paper); padding:10px 14px; border-radius:10px;">${esc(idm.e)}</div>
+            </div>
+            ${idm.syn && idm.syn.length ? `
+              <div>
+                <div class="kc-sec-label">意思相近</div>
+                <div>${idm.syn.map((s) => `<span class="kc-pill" style="margin-right:6px;">${esc(s)}</span>`).join("")}</div>
+              </div>
+            ` : ""}
+            ${idm.ant && idm.ant.length ? `
+              <div>
+                <div class="kc-sec-label">意思相反</div>
+                <div>${idm.ant.map((s) => `<span class="kc-pill" style="margin-right:6px;">${esc(s)}</span>`).join("")}</div>
+              </div>
+            ` : ""}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // ==========================================================================
+  // Tab 2: 筆順練習 (Interactive Canvas Engine)
+  // ==========================================================================
+  function renderStrokeTab(mistakeCount) {
+    const queue = getStrokeQueue();
+    if (!queue.length) return `<p>目前沒有可練習的生字。</p>`;
+    if (state.strokeCharIdx >= queue.length) state.strokeCharIdx = 0;
+
+    const item = queue[state.strokeCharIdx];
+    const ch = item.char;
+    const info = item.info;
+    const strokes = STROKE_DB[ch] || null;
+    const totalStrokes = strokes ? strokes.length : (info.s || 0);
+    const doneCount = queue.filter((q) => (state.strokeStars[q.char] || 0) > 0).length;
+    const threeStarCount = queue.filter((q) => (state.strokeStars[q.char] || 0) >= 3).length;
+    const currentStars = state.strokeStars[ch] || 0;
+
+    return `
+      <div class="kc-stroke-top">
+        <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+          <button type="button" class="kc-mini-btn" id="kc-stroke-back">← 返回總覽</button>
+          ${state.strokeCustomChars ? `
+            <span class="kc-pill read-badge">自訂筆順清單（${queue.length} 字）</span>
+            <button type="button" class="kc-mini-btn" id="kc-stroke-exit-custom">切回課本生字</button>
+          ` : `
+            <label class="kc-check-label">
+              <input type="checkbox" id="kc-chk-read" ${state.strokeIncludeRead ? "checked" : ""} />
+              包含認讀字
+            </label>
+            <label class="kc-check-label">
+              <input type="checkbox" id="kc-chk-mistakes" ${state.strokeOnlyMistakes ? "checked" : ""} ${mistakeCount === 0 ? "disabled" : ""} />
+              只練常錯的字（${mistakeCount}）
+            </label>
+          `}
+        </div>
+        <button type="button" class="kc-mini-btn" id="kc-clear-stroke-records">清除練習紀錄</button>
+      </div>
+
+      <div class="kc-char-strip">
+        ${queue.map((q, idx) => {
+          const st = state.strokeStars[q.char] || 0;
+          return `
+            <button
+              type="button"
+              class="kc-char-tile ${q.isRead ? "is-read" : ""} ${idx === state.strokeCharIdx ? "active" : ""}"
+              data-stroke-idx="${idx}"
+            >
+              ${esc(q.char)}
+              ${st >= 3 ? `<span class="kc-tile-star">★</span>` : ""}
+            </button>
+          `;
+        }).join("")}
+      </div>
+
+      <div class="kc-stroke-grid">
+        <div class="kc-canvas-card">
+          <div class="kc-canvas-shell">
+            <canvas id="kc-stroke-canvas" width="340" height="340"></canvas>
+          </div>
+          <div style="margin-top:10px; font-size:12.5px; color:var(--kc-muted); text-align:center;">
+            ${strokes ? "直接在田字格上用滑鼠、手指或觸控筆書寫" : "自由描紅臨摹模式：沿著淡淡的字形書寫練習"}
+          </div>
+        </div>
+
+        <div class="kc-stroke-panel">
+          <div class="kc-stroke-head">
+            <div class="kc-stroke-char-title">
+              <span class="kc-stroke-big">${esc(ch)}</span>
+              ${info.z ? renderZhuyin(info.z, "lg") : ""}
+              <div>
+                <div style="font-weight:700; font-size:14px;">
+                  ${strokes
+                    ? `第 ${Math.min(state.strokeStep + 1, totalStrokes)} 畫 / 共 ${totalStrokes} 畫`
+                    : `自由描紅練習（參考 ${totalStrokes || "—"} 畫）`}
+                </div>
+                <div class="kc-stars-inline" title="本字獲得星等">
+                  ${[1, 2, 3].map((n) => (n <= currentStars ? "★" : "☆")).join("")}
+                </div>
+              </div>
+            </div>
+
+            <div class="kc-seg" role="group" aria-label="筆順模式">
+              <button type="button" data-sk-mode="play" class="${state.strokeMode === "play" ? "active" : ""}">播放模式</button>
+              <button type="button" data-sk-mode="test" class="${state.strokeMode === "test" ? "active" : ""}">測驗模式</button>
+            </div>
+          </div>
+
+          <div class="kc-stroke-msg ${state.strokeMsgType}" id="kc-sk-msg">
+            ${esc(state.strokeMsg)}
+          </div>
+
+          <div class="kc-btn-row">
+            ${strokes && state.strokeMode === "play" ? `
+              <button type="button" class="kc-btn primary" id="kc-sk-replay">▶ 這個字再播放一次</button>
+              <button type="button" class="kc-btn" id="kc-sk-play-all">${state.strokeLessonPlaying ? "■ 停止連續播放" : "▶▶ 整課連續播放"}</button>
+            ` : ""}
+            ${strokes && state.strokeMode === "test" ? `
+              <button type="button" class="kc-btn accent" id="kc-sk-hint">💡 看正確筆順</button>
+            ` : ""}
+            ${!strokes ? `
+              <button type="button" class="kc-btn primary" id="kc-sk-free-done">✓ 我寫完了！領取星星</button>
+            ` : ""}
+            <button type="button" class="kc-btn" data-speak="${esc(ch)}">🔊 聽這個字的讀音</button>
+          </div>
+
+          <div class="kc-btn-row">
+            <button type="button" class="kc-btn" id="kc-sk-prev" ${state.strokeCharIdx === 0 ? "disabled" : ""}>‹ 上一字</button>
+            <button type="button" class="kc-btn" id="kc-sk-reset">↺ 重寫</button>
+            <button type="button" class="kc-btn" id="kc-sk-next" ${state.strokeCharIdx >= queue.length - 1 ? "disabled" : ""}>下一字 ›</button>
+          </div>
+
+          <div class="kc-stroke-opts">
+            <label class="kc-check-label">
+              <input type="checkbox" id="kc-opt-ghost" ${state.strokeGhost ? "checked" : ""} />
+              顯示淡淡的字（描紅）
+            </label>
+            <label class="kc-check-label">
+              <input type="checkbox" id="kc-opt-autoplay" ${state.strokeAutoPlay ? "checked" : ""} />
+              換字時先自動播放筆順
+            </label>
+            <label class="kc-check-label">
+              <input type="checkbox" id="kc-opt-sfx" ${state.strokeSfx ? "checked" : ""} />
+              音效（寫錯提示音、寫完整個字的音效）
+            </label>
+            <label class="kc-check-label">
+              <input type="checkbox" id="kc-opt-brush" ${state.strokeBrushSfx ? "checked" : ""} />
+              寫字時的沙沙聲
+            </label>
+          </div>
+
+          <div class="kc-stroke-foot">
+            <strong>完成 ${doneCount} / ${queue.length} 字・三顆星 ${threeStarCount} 字</strong>
+            <span>支援觸控筆與手指書寫（自動防誤觸）</span>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // Stroke Canvas Controller + Online Open-Source Stroke Order Loader (hanzi-writer-data)
+  let skCanvas = null;
+  let skCtx = null;
+  let skDrawing = false;
+  let skCurrentPts = [];
+  let skAnimFrame = null;
+  const STROKE_CACHE_KEY = "kc_stroke_cache_v1";
+  const strokeFetchTried = new Set();
+
+  (function loadCachedStrokes() {
+    try {
+      const raw = localStorage.getItem(STROKE_CACHE_KEY);
+      if (!raw) return;
+      const obj = JSON.parse(raw);
+      Object.entries(obj).forEach(([k, v]) => {
+        if (!STROKE_DB[k] && Array.isArray(v) && v.length) STROKE_DB[k] = v;
+      });
+    } catch (_) {}
+  })();
+
+  function saveCachedStroke(ch, strokes) {
+    try {
+      const raw = localStorage.getItem(STROKE_CACHE_KEY);
+      const obj = raw ? JSON.parse(raw) : {};
+      obj[ch] = strokes;
+      const keys = Object.keys(obj);
+      if (keys.length > 200) delete obj[keys[0]];
+      localStorage.setItem(STROKE_CACHE_KEY, JSON.stringify(obj));
+    } catch (_) {}
+  }
+
+  function fetchRemoteStrokes(ch) {
+    if (!ch || STROKE_DB[ch] || strokeFetchTried.has(ch) || typeof fetch !== "function") return;
+    strokeFetchTried.add(ch);
+    const url = `https://cdn.jsdelivr.net/npm/hanzi-writer-data@2.0/${encodeURIComponent(ch)}.json`;
+    fetch(url)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || !Array.isArray(data.medians) || !data.medians.length) return;
+        const converted = data.medians.map((stroke) =>
+          stroke.map(([x, y]) => [
+            Math.round((8 + (x / 1024) * 84) * 10) / 10,
+            Math.round((8 + ((900 - y) / 1024) * 84) * 10) / 10
+          ])
+        );
+        STROKE_DB[ch] = converted;
+        saveCachedStroke(ch, converted);
+        if (state.tab === "stroke") {
+          const q = getStrokeQueue();
+          if (q[state.strokeCharIdx] && q[state.strokeCharIdx].char === ch) {
+            render();
+          }
+        }
+      })
+      .catch(() => {});
+  }
+
+  function stopStrokeAnim() {
+    if (skAnimFrame) {
+      cancelAnimationFrame(skAnimFrame);
+      skAnimFrame = null;
+    }
+    if (state.strokeAnimTimer) {
+      clearTimeout(state.strokeAnimTimer);
+      state.strokeAnimTimer = null;
+    }
+  }
+
+  function initStrokeCanvas() {
+    stopStrokeAnim();
+    skCanvas = document.getElementById("kc-stroke-canvas");
+    if (!skCanvas) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const size = 340;
+    skCanvas.width = size * dpr;
+    skCanvas.height = size * dpr;
+    skCtx = skCanvas.getContext("2d");
+    skCtx.scale(dpr, dpr);
+
+    const queue = getStrokeQueue();
+    const item = queue[state.strokeCharIdx];
+    if (!item) return;
+    const ch = item.char;
+    const strokes = STROKE_DB[ch] || null;
+
+    drawStrokeScene(ch, strokes);
+
+    if (!strokes) {
+      fetchRemoteStrokes(ch);
+    } else if (state.strokeMode === "play" && state.strokeAutoPlay && state.strokeStep === 0 && !state.strokeCompleted) {
+      animateStrokes(ch, strokes, 0);
+    }
+
+    const getPos = (e) => {
+      const rect = skCanvas.getBoundingClientRect();
+      return {
+        x: ((e.clientX - rect.left) / rect.width) * 100,
+        y: ((e.clientY - rect.top) / rect.height) * 100
+      };
+    };
+
+    skCanvas.onpointerdown = (e) => {
+      // Apple Pencil palm rejection heuristic
+      if (e.pointerType === "touch" && e.width > 36 && e.height > 36) return;
+      e.preventDefault();
+      stopStrokeAnim();
+      state.strokeLessonPlaying = false;
+      skCanvas.setPointerCapture(e.pointerId);
+      skDrawing = true;
+      skCurrentPts = [getPos(e)];
+      drawStrokeScene(ch, strokes);
+    };
+
+    skCanvas.onpointermove = (e) => {
+      if (!skDrawing) return;
+      e.preventDefault();
+      const pt = getPos(e);
+      const prev = skCurrentPts[skCurrentPts.length - 1];
+      if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 0.8) {
+        skCurrentPts.push(pt);
+        playBrushTick();
+        drawStrokeScene(ch, strokes, skCurrentPts);
+      }
+    };
+
+    skCanvas.onpointerup = () => {
+      if (!skDrawing) return;
+      skDrawing = false;
+      if (skCurrentPts.length < 2) {
+        skCurrentPts = [];
+        drawStrokeScene(ch, strokes);
+        return;
+      }
+
+      if (!strokes) {
+        // Freehand mode
+        state.strokeUserStrokes.push([...skCurrentPts]);
+        skCurrentPts = [];
+        drawStrokeScene(ch, null);
+        return;
+      }
+
+      if (state.strokeCompleted) {
+        skCurrentPts = [];
+        drawStrokeScene(ch, strokes);
+        return;
+      }
+
+      const target = strokes[state.strokeStep];
+      const ok = evaluateStroke(skCurrentPts, target);
+      skCurrentPts = [];
+
+      if (ok) {
+        state.strokeStep += 1;
+        state.strokeErrorsOnStep = 0;
+        state.strokeShowHint = false;
+        if (state.strokeStep >= strokes.length) {
+          state.strokeCompleted = true;
+          const stars = state.strokeErrorsOnChar === 0 ? 3 : state.strokeErrorsOnChar <= 2 ? 2 : 1;
+          state.strokeStars[ch] = Math.max(state.strokeStars[ch] || 0, stars);
+          savePersisted();
+          state.strokeMsg = `太棒了！「${ch}」寫完了，獲得 ${"★".repeat(stars)}！`;
+          state.strokeMsgType = "ok";
+          playChime("win");
+          render();
+        } else {
+          state.strokeMsg = `很好！請繼續寫第 ${state.strokeStep + 1} 畫。`;
+          state.strokeMsgType = "ok";
+          playChime("ok");
+          updateStrokeStatusDom(ch, strokes);
+          drawStrokeScene(ch, strokes);
+        }
+      } else {
+        state.strokeErrorsOnChar += 1;
+        state.strokeErrorsOnStep += 1;
+        state.strokeMistakes[ch] = (state.strokeMistakes[ch] || 0) + 1;
+        savePersisted();
+        playChime("err");
+        if (state.strokeErrorsOnStep >= 3) {
+          state.strokeShowHint = true;
+          state.strokeMsg = `提示出現囉！請沿著紅色虛線寫第 ${state.strokeStep + 1} 畫。`;
+        } else {
+          state.strokeMsg = `再想想，第 ${state.strokeStep + 1} 畫要從哪裡寫到哪裡呢？`;
+        }
+        state.strokeMsgType = "err";
+        updateStrokeStatusDom(ch, strokes);
+        drawStrokeScene(ch, strokes);
+      }
+    };
+  }
+
+  function updateStrokeStatusDom(ch, strokes) {
+    const el = document.getElementById("kc-sk-msg");
+    if (el) {
+      el.className = `kc-stroke-msg ${state.strokeMsgType}`;
+      el.textContent = state.strokeMsg;
+    }
+    const headerCount = document.querySelector(".kc-stroke-char-title > div > div");
+    if (headerCount && strokes) {
+      headerCount.textContent = `第 ${Math.min(state.strokeStep + 1, strokes.length)} 畫 / 共 ${strokes.length} 畫`;
+    }
+  }
+
+  function evaluateStroke(userPts, targetPts) {
+    const uStart = userPts[0];
+    const uEnd = userPts[userPts.length - 1];
+    const tStart = { x: targetPts[0][0], y: targetPts[0][1] };
+    const tEnd = { x: targetPts[targetPts.length - 1][0], y: targetPts[targetPts.length - 1][1] };
+
+    const tLen = Math.hypot(tEnd.x - tStart.x, tEnd.y - tStart.y);
+    const uLen = Math.hypot(uEnd.x - uStart.x, uEnd.y - uStart.y);
+
+    // Short dot stroke tolerance
+    if (tLen < 16) {
+      const midT = { x: (tStart.x + tEnd.x) / 2, y: (tStart.y + tEnd.y) / 2 };
+      const midU = { x: (uStart.x + uEnd.x) / 2, y: (uStart.y + uEnd.y) / 2 };
+      return Math.hypot(midT.x - midU.x, midT.y - midU.y) < 26 && uLen < 42;
+    }
+
+    const startDist = Math.hypot(uStart.x - tStart.x, uStart.y - tStart.y);
+    const endDist = Math.hypot(uEnd.x - tEnd.x, uEnd.y - tEnd.y);
+
+    // Check overall direction alignment
+    const dot = ((uEnd.x - uStart.x) * (tEnd.x - tStart.x) + (uEnd.y - uStart.y) * (tEnd.y - tStart.y)) / ((uLen * tLen) || 1);
+
+    // Kid-friendly generous threshold
+    const tol = targetPts.length > 2 ? 30 : 25;
+    return startDist < tol && endDist < tol && dot > 0.35;
+  }
+
+  function drawGrid(ctx, size) {
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, size, size);
+
+    ctx.save();
+    // Subtle diagonals
+    ctx.strokeStyle = "rgba(213, 57, 47, 0.14)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 6]);
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(size, size);
+    ctx.moveTo(size, 0); ctx.lineTo(0, size);
+    ctx.stroke();
+
+    // Red dashed crosshairs
+    ctx.strokeStyle = "rgba(213, 57, 47, 0.42)";
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([7, 6]);
+    ctx.beginPath();
+    ctx.moveTo(size / 2, 0); ctx.lineTo(size / 2, size);
+    ctx.moveTo(0, size / 2); ctx.lineTo(size, size / 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawPolyline(ctx, pts, scale, color, width, dashed = false) {
+    if (!pts || pts.length < 2) return;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (dashed) ctx.setLineDash([7, 6]);
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0] * scale, pts[0][1] * scale);
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i][0] * scale, pts[i][1] * scale);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawStrokeBadge(ctx, x, y, num, bg = "#d5392f") {
+    ctx.save();
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.arc(x, y, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 12px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(num), x, y + 0.5);
+    ctx.restore();
+  }
+
+  function drawStrokeScene(ch, strokes, activeUserPts = null, animOverlay = null) {
+    if (!skCtx) return;
+    const size = 340;
+    const scale = size / 100;
+    drawGrid(skCtx, size);
+
+    // Ghost Kai character (描紅)
+    const showGhost = state.strokeGhost && (state.strokeMode === "play" || !strokes);
+    if (showGhost) {
+      skCtx.save();
+      skCtx.font = '248px "BiauKai", "DFKai-SB", "標楷體", "Kaiti TC", serif';
+      skCtx.textAlign = "center";
+      skCtx.textBaseline = "middle";
+      skCtx.fillStyle = "rgba(83, 69, 69, 0.13)";
+      skCtx.fillText(ch, size / 2, size / 2 + 12);
+      skCtx.restore();
+    }
+
+    if (strokes) {
+      // Faint guide for remaining strokes in Play mode
+      if (state.strokeMode === "play" && state.strokeGhost) {
+        for (let i = state.strokeStep; i < strokes.length; i++) {
+          drawPolyline(skCtx, strokes[i], scale, "rgba(213, 57, 47, 0.16)", 10, false);
+        }
+      }
+
+      // Already completed strokes in solid espresso ink
+      for (let i = 0; i < state.strokeStep; i++) {
+        drawPolyline(skCtx, strokes[i], scale, "#3d3131", 13, false);
+      }
+
+      // Hint for current stroke (in Play mode or after 3 errors / hint button in Test mode)
+      if (!state.strokeCompleted && state.strokeStep < strokes.length) {
+        const shouldHint = state.strokeShowHint || (state.strokeMode === "play" && !animOverlay);
+        if (shouldHint) {
+          const cur = strokes[state.strokeStep];
+          drawPolyline(skCtx, cur, scale, "rgba(213, 57, 47, 0.65)", 6, true);
+          drawStrokeBadge(skCtx, cur[0][0] * scale, cur[0][1] * scale, state.strokeStep + 1);
+        }
+      }
+
+      // Animation overlay if playing
+      if (animOverlay) {
+        for (let i = 0; i < animOverlay.doneCount; i++) {
+          drawPolyline(skCtx, strokes[i], scale, "#534545", 13, false);
+        }
+        if (animOverlay.partialPts && animOverlay.partialPts.length >= 2) {
+          drawPolyline(skCtx, animOverlay.partialPts, scale, "#d5392f", 14, false);
+          const s0 = strokes[animOverlay.doneCount][0];
+          drawStrokeBadge(skCtx, s0[0] * scale, s0[1] * scale, animOverlay.doneCount + 1);
+        }
+      }
+    } else {
+      // Freehand mode strokes
+      state.strokeUserStrokes.forEach((pts) => {
+        drawPolyline(skCtx, pts.map((p) => [p.x, p.y]), scale, "#3d3131", 12, false);
+      });
+    }
+
+    // Active pointer stroke
+    if (activeUserPts && activeUserPts.length >= 2) {
+      drawPolyline(skCtx, activeUserPts.map((p) => [p.x, p.y]), scale, "#d5392f", 12, false);
+    }
+  }
+
+  function animateStrokes(ch, strokes, idx) {
+    stopStrokeAnim();
+    if (!strokes || idx >= strokes.length) {
+      drawStrokeScene(ch, strokes);
+      if (state.strokeLessonPlaying) {
+        state.strokeAnimTimer = setTimeout(() => {
+          const q = getStrokeQueue();
+          if (state.strokeCharIdx < q.length - 1) {
+            selectStrokeChar(state.strokeCharIdx + 1, true);
+          } else {
+            state.strokeLessonPlaying = false;
+            render();
+          }
+        }, 700);
+      }
+      return;
+    }
+
+    const pts = strokes[idx];
+    const startMs = performance.now();
+    const duration = 420;
+
+    function tick(now) {
+      const t = Math.min(1, (now - startMs) / duration);
+      const partial = samplePolyline(pts, t);
+      drawStrokeScene(ch, strokes, null, { doneCount: idx, partialPts: partial });
+      if (t < 1) {
+        skAnimFrame = requestAnimationFrame(tick);
+      } else {
+        state.strokeAnimTimer = setTimeout(() => animateStrokes(ch, strokes, idx + 1), 160);
+      }
+    }
+    skAnimFrame = requestAnimationFrame(tick);
+  }
+
+  function samplePolyline(pts, progress) {
+    if (pts.length < 2) return pts;
+    const segs = [];
+    let total = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      segs.push(d);
+      total += d;
+    }
+    let target = total * progress;
+    const out = [pts[0]];
+    for (let i = 0; i < segs.length; i++) {
+      if (target >= segs[i]) {
+        out.push(pts[i + 1]);
+        target -= segs[i];
+      } else {
+        const r = segs[i] ? target / segs[i] : 0;
+        out.push([
+          pts[i][0] + (pts[i + 1][0] - pts[i][0]) * r,
+          pts[i][1] + (pts[i + 1][1] - pts[i][1]) * r
+        ]);
+        break;
+      }
+    }
+    return out;
+  }
+
+  function selectStrokeChar(idx, keepLessonPlay = false) {
+    stopStrokeAnim();
+    state.strokeCharIdx = idx;
+    state.strokeStep = 0;
+    state.strokeErrorsOnChar = 0;
+    state.strokeErrorsOnStep = 0;
+    state.strokeShowHint = false;
+    state.strokeCompleted = false;
+    state.strokeUserStrokes = [];
+    state.strokeMsg = "請跟著筆順在田字格裡寫寫看！";
+    state.strokeMsgType = "";
+    if (!keepLessonPlay) state.strokeLessonPlaying = false;
+    render();
+    if (keepLessonPlay) {
+      const q = getStrokeQueue();
+      const it = q[state.strokeCharIdx];
+      if (it && STROKE_DB[it.char]) animateStrokes(it.char, STROKE_DB[it.char], 0);
+    }
+  }
+
+  // ==========================================================================
+  // Tab 3: 小測驗 (部首快速測驗 / 部首手寫題 / 成語知多少 / 注音大挑戰)
+  // ==========================================================================
+  function shuffle(arr) {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  function buildQuizQuestions() {
+    const entries = getActiveCharEntries(true);
+    const pool = entries.length >= 4 ? entries.map((e) => CHAR_DB[e.char]) : Object.values(CHAR_DB);
+
+    if (state.quizSub === "idiom") {
+      const lessonIdiomKeys = new Set();
+      pool.forEach((c) => (c.idioms || []).forEach((k) => lessonIdiomKeys.add(k)));
+      const allKeys = Object.keys(IDIOM_DB);
+      const picked = [...lessonIdiomKeys];
+      while (picked.length < 6 && picked.length < allKeys.length) {
+        const k = allKeys[Math.floor(Math.random() * allKeys.length)];
+        if (!picked.includes(k)) picked.push(k);
+      }
+      state.quizQuestions = shuffle(picked).slice(0, 6).map((key) => {
+        const target = IDIOM_DB[key];
+        const distractors = shuffle(allKeys.filter((k) => k !== key)).slice(0, 3).map((k) => IDIOM_DB[k]);
+        const options = shuffle([target, ...distractors]).map((o) => ({
+          label: o.m,
+          correct: o.t === target.t
+        }));
+        return { kind: "idiom", idiom: target, options };
+      });
+    } else if (state.quizSub === "zhuyin") {
+      const allZy = [...new Set(Object.values(CHAR_DB).map((c) => c.z))];
+      state.quizQuestions = shuffle(pool).slice(0, Math.min(8, pool.length)).map((info) => {
+        const distractors = shuffle(allZy.filter((z) => z !== info.z)).slice(0, 3);
+        const options = shuffle([info.z, ...distractors]).map((z) => ({
+          label: z,
+          correct: z === info.z
+        }));
+        return { kind: "zhuyin", info, options };
+      });
+    } else {
+      const allRadicals = [...new Set(Object.values(CHAR_DB).map((c) => c.r))];
+      state.quizQuestions = shuffle(pool).slice(0, Math.min(8, pool.length)).map((info) => {
+        const distractors = shuffle(allRadicals.filter((r) => r !== info.r)).slice(0, 3);
+        const options = shuffle([info.r, ...distractors]).map((r) => ({
+          label: `${r}部`,
+          val: r,
+          correct: r === info.r
+        }));
+        return { kind: state.quizSub, info, options };
+      });
+    }
+
+    state.quizIdx = 0;
+    state.quizScore = 0;
+    state.quizAnswered = false;
+    state.quizPicked = null;
+    state.quizHwRevealed = false;
+    state.quizHwDataUrl = "";
+  }
+
+  function renderQuizTab() {
+    if (!state.quizQuestions.length) buildQuizQuestions();
+
+    const subTabs = [
+      { id: "radical", label: "部首快速測驗" },
+      { id: "handwrite", label: "部首手寫題" },
+      { id: "idiom", label: "成語知多少" },
+      { id: "zhuyin", label: "注音大挑戰" }
+    ];
+
+    const finished = state.quizIdx >= state.quizQuestions.length;
+    const q = state.quizQuestions[state.quizIdx];
+
+    return `
+      <div class="kc-stroke-top">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <button type="button" class="kc-mini-btn" id="kc-quiz-back">← 返回總覽</button>
+          <div class="kc-seg">
+            ${subTabs.map((s) => `<button type="button" data-quiz-sub="${s.id}" class="${state.quizSub === s.id ? "active" : ""}">${s.label}</button>`).join("")}
+          </div>
+        </div>
+        ${(state.quizSub === "radical" || state.quizSub === "handwrite") ? `
+          <div class="kc-toggle-group">
+            <span>注音</span>
+            <div class="kc-seg">
+              <button type="button" data-quiz-zy="show" class="${!state.quizHideZy ? "active" : ""}">顯示</button>
+              <button type="button" data-quiz-zy="hide" class="${state.quizHideZy ? "active" : ""}">挖空</button>
+            </div>
+          </div>
+        ` : ""}
+      </div>
+
+      <section class="kc-quiz-card">
+        ${finished ? renderQuizSummary() : renderQuizQuestion(q)}
+      </section>
+    `;
+  }
+
+  function renderQuizSummary() {
+    const total = state.quizQuestions.length;
+    const pct = Math.round((state.quizScore / total) * 100);
+    const cheer = pct === 100 ? "太厲害了！全部答對滿分過關！" : pct >= 70 ? "表現得很棒唷，繼續保持！" : "沒關係，多練習一次就會更熟悉！";
+    return `
+      <div style="text-align:center; padding:18px 0;">
+        <div style="font-size:44px; margin-bottom:6px;">${pct === 100 ? "🏆" : pct >= 70 ? "🌟" : "💪"}</div>
+        <h2 style="margin:0 0 8px; font-size:24px;">測驗完成！答對 ${state.quizScore} / ${total} 題（${pct} 分）</h2>
+        <p style="color:var(--kc-muted); margin:0 0 20px;">${cheer}</p>
+        <button type="button" class="kc-btn primary" id="kc-quiz-restart">↺ 再測驗一次</button>
+      </div>
+    `;
+  }
+
+  function renderQuizQuestion(q) {
+    const total = state.quizQuestions.length;
+    const letters = ["A", "B", "C", "D"];
+
+    if (q.kind === "handwrite") {
+      const showZy = !state.quizHideZy || state.quizHwRevealed;
+      return `
+        <div class="kc-quiz-progress">
+          <span>第 ${state.quizIdx + 1} 題／共 ${total} 題</span>
+          <span>目前答對 ${state.quizScore} 題</span>
+        </div>
+        <div class="kc-quiz-prompt">
+          <div style="display:flex; align-items:center; gap:12px;">
+            <div class="kc-tian"><span class="kc-tian-char">${esc(q.info.c)}</span></div>
+            ${showZy ? renderZhuyin(q.info.z, "xl") : `<span class="kc-pill">先自己念念看，答完才出現注音</span>`}
+          </div>
+          <h3 class="kc-quiz-question">請寫出「${esc(q.info.c)}」的部首：</h3>
+        </div>
+
+        ${!state.quizHwRevealed ? `
+          <div class="kc-hw-wrap">
+            <div class="kc-hw-canvas-box">
+              <canvas id="kc-quiz-hw-canvas" width="256" height="256"></canvas>
+            </div>
+            <div class="kc-btn-row">
+              <button type="button" class="kc-btn" id="kc-hw-clear">↺ 擦掉重寫</button>
+              <button type="button" class="kc-btn primary" id="kc-hw-submit">✓ 寫好了，對答案</button>
+            </div>
+          </div>
+        ` : `
+          <div class="kc-hw-compare">
+            <div style="text-align:center;">
+              <div style="font-size:13px; color:var(--kc-muted); margin-bottom:6px;">你寫的部首</div>
+              <img src="${state.quizHwDataUrl}" alt="手寫部首" style="width:128px; height:128px; border:2px solid var(--kc-line); border-radius:10px; background:#fff;" />
+            </div>
+            <div style="font-size:24px; color:var(--kc-muted);">VS</div>
+            <div style="text-align:center;">
+              <div style="font-size:13px; color:var(--kc-muted); margin-bottom:6px;">正確答案：${esc(q.info.r)}部（${esc(q.info.rz)}）</div>
+              <div class="kc-tian sm" style="margin:0 auto;"><span class="kc-tian-char">${esc(q.info.r)}</span></div>
+            </div>
+          </div>
+          <div class="kc-btn-row" style="justify-content:center; margin-top:16px;">
+            <button type="button" class="kc-btn" id="kc-hw-retry">再寫一次</button>
+            <button type="button" class="kc-btn" id="kc-hw-mark-wrong">✕ 沒寫對，下一題</button>
+            <button type="button" class="kc-btn primary" id="kc-hw-mark-ok">✓ 我寫對了！下一題</button>
+          </div>
+        `}
+      `;
+    }
+
+    if (q.kind === "idiom") {
+      return `
+        <div class="kc-quiz-progress">
+          <span>第 ${state.quizIdx + 1} 題／共 ${total} 題</span>
+          <span>目前答對 ${state.quizScore} 題</span>
+        </div>
+        <div class="kc-quiz-prompt">
+          <div style="font-family:var(--kc-font-kai); font-size:34px; font-weight:700; display:flex; align-items:center; gap:6px;">
+            ${renderWordWithZy(q.idiom.t, q.idiom.z.join(" "), true, "md")}
+          </div>
+          <h3 class="kc-quiz-question">請問這個成語的意思是什麼？</h3>
+        </div>
+        <div class="kc-quiz-options single-col">
+          ${q.options.map((opt, i) => {
+            let cls = "";
+            if (state.quizAnswered) {
+              if (opt.correct) cls = "correct";
+              else if (state.quizPicked === i) cls = "wrong";
+            }
+            return `
+              <button type="button" class="kc-opt-btn ${cls}" data-quiz-pick="${i}" ${state.quizAnswered ? "disabled" : ""}>
+                <span class="kc-opt-key">${letters[i]}</span>
+                <span style="font-size:15.5px; line-height:1.5;">${esc(opt.label)}</span>
+              </button>
+            `;
+          }).join("")}
+        </div>
+        ${state.quizAnswered ? `
+          <div class="kc-quiz-feedback ${q.options[state.quizPicked].correct ? "ok" : "err"}">
+            ${q.options[state.quizPicked].correct ? "✓ 答對了！" : "✕ 答錯了，綠色選項才是正確意思唷！"}
+            <div style="margin-top:6px; font-weight:400;">例句：${esc(q.idiom.e)}</div>
+          </div>
+          <div style="text-align:right; margin-top:14px;">
+            <button type="button" class="kc-btn primary" id="kc-quiz-next">${state.quizIdx + 1 >= total ? "查看成績" : "下一題 ›"}</button>
+          </div>
+        ` : ""}
+      `;
+    }
+
+    // Radical or Zhuyin multiple choice
+    const isZhuyin = q.kind === "zhuyin";
+    const showZy = !isZhuyin && (!state.quizHideZy || state.quizAnswered);
+
+    return `
+      <div class="kc-quiz-progress">
+        <span>第 ${state.quizIdx + 1} 題／共 ${total} 題</span>
+        <span>目前答對 ${state.quizScore} 題</span>
+      </div>
+      <div class="kc-quiz-prompt">
+        <div style="display:flex; align-items:center; gap:12px;">
+          <div class="kc-tian"><span class="kc-tian-char">${esc(q.info.c)}</span></div>
+          ${showZy ? renderZhuyin(q.info.z, "xl") : ""}
+        </div>
+        <h3 class="kc-quiz-question">
+          ${isZhuyin ? `「${esc(q.info.c)}」的正確注音是哪一個？` : `「${esc(q.info.c)}」的部首是？`}
+        </h3>
+      </div>
+
+      <div class="kc-quiz-options">
+        ${q.options.map((opt, i) => {
+          let cls = "";
+          if (state.quizAnswered) {
+            if (opt.correct) cls = "correct";
+            else if (state.quizPicked === i) cls = "wrong";
+          }
+          return `
+            <button type="button" class="kc-opt-btn ${cls}" data-quiz-pick="${i}" ${state.quizAnswered ? "disabled" : ""}>
+              <span class="kc-opt-key">${letters[i]}</span>
+              <span style="font-family:var(--kc-font-kai); font-size:24px;">${esc(opt.label)}</span>
+            </button>
+          `;
+        }).join("")}
+      </div>
+
+      ${state.quizAnswered ? `
+        <div class="kc-quiz-feedback ${q.options[state.quizPicked].correct ? "ok" : "err"}">
+          ${q.options[state.quizPicked].correct ? "✓ 答對了！" : "✕ 答錯了，綠色的才是正確答案。"}
+          （${esc(q.info.c)}：${esc(q.info.z)}，${esc(q.info.r)}部，造詞如「${esc(q.info.w[0] ? q.info.w[0][0] : "")}」）
+        </div>
+        <div style="text-align:right; margin-top:14px;">
+          <button type="button" class="kc-btn primary" id="kc-quiz-next">${state.quizIdx + 1 >= total ? "查看成績" : "下一題 ›"}</button>
+        </div>
+      ` : ""}
+    `;
+  }
+
+  let hwCanvas = null;
+  function initQuizHandwriteCanvas() {
+    hwCanvas = document.getElementById("kc-quiz-hw-canvas");
+    if (!hwCanvas) return;
+    const ctx = hwCanvas.getContext("2d");
+    drawGrid(ctx, 256);
+
+    let drawing = false;
+    const getP = (e) => {
+      const r = hwCanvas.getBoundingClientRect();
+      return { x: ((e.clientX - r.left) / r.width) * 256, y: ((e.clientY - r.top) / r.height) * 256 };
+    };
+    hwCanvas.onpointerdown = (e) => {
+      e.preventDefault();
+      hwCanvas.setPointerCapture(e.pointerId);
+      drawing = true;
+      const p = getP(e);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.strokeStyle = "#3d3131";
+      ctx.lineWidth = 8;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+    };
+    hwCanvas.onpointermove = (e) => {
+      if (!drawing) return;
+      e.preventDefault();
+      const p = getP(e);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    };
+    hwCanvas.onpointerup = () => { drawing = false; };
+  }
+
+  // ==========================================================================
+  // Tab 4: 匯出練習卷 (Printable Taiwanese Vertical A4 Worksheets)
+  // ==========================================================================
+  function renderPrintTab(selectedLessons) {
+    const types = [
+      { id: "vocab", label: "公版生字語詞練習表" },
+      { id: "radical", label: "部首測驗表" },
+      { id: "stroke", label: "生字筆順練習紙" },
+      { id: "poly", label: "多音字練習表" },
+      { id: "homo", label: "同音字練習表" },
+      { id: "idiom", label: "成語選擇題" }
+    ];
+
+    const entries = getActiveCharEntries(false);
+    const lessonNames = selectedLessons.map((l) => l.title).join("、");
+
+    return `
+      <div class="kc-panel kc-no-print" style="margin-top:14px;">
+        <div class="kc-panel-row">
+          <div class="kc-step-label">
+            <span class="kc-step-num s4">4</span>
+            <span>選練習卷</span>
+          </div>
+          <div class="kc-controls-wrap">
+            ${types.map((t) => `<button type="button" class="kc-lesson-btn ${state.printType === t.id ? "selected" : ""}" data-print-type="${t.id}">${t.label}</button>`).join("")}
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; padding-top:10px; border-top:1px solid var(--kc-line);">
+          <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+            ${state.printType === "vocab" ? `
+              <div class="kc-seg">
+                <button type="button" data-print-blank="0" class="${!state.printBlankGrid ? "active" : ""}">課本生字公版</button>
+                <button type="button" data-print-blank="1" class="${state.printBlankGrid ? "active" : ""}">空白稿紙</button>
+              </div>
+            ` : ""}
+            ${state.printType === "stroke" ? `
+              <div class="kc-seg">
+                <button type="button" data-print-sfull="0" class="${!state.printStrokeFull ? "active" : ""}">考前快速複習（描紅1、自寫1）</button>
+                <button type="button" data-print-sfull="1" class="${state.printStrokeFull ? "active" : ""}">完整版（每字練 5 次）</button>
+              </div>
+            ` : ""}
+            ${state.printType === "idiom" ? `
+              <label class="kc-check-label">
+                <input type="checkbox" id="kc-print-idm-zy" ${state.printIdiomZy ? "checked" : ""} />
+                成語選擇題加注音
+              </label>
+            ` : ""}
+            <label class="kc-check-label">
+              <input type="checkbox" id="kc-print-ans" ${state.printIncludeAns ? "checked" : ""} />
+              附解答頁
+            </label>
+            <label class="kc-check-label">
+              <input type="checkbox" id="kc-print-ans-only" ${state.printAnsOnly ? "checked" : ""} />
+              只印解答（考前複習）
+            </label>
+          </div>
+          <button type="button" class="kc-btn primary" id="kc-do-print">🖨 列印／存成 PDF</button>
+        </div>
+      </div>
+
+      <div class="kc-sheet-stage" style="margin-top:16px;">
+        ${!state.printAnsOnly ? renderWorksheetPage(entries, lessonNames, false) : ""}
+        ${(state.printIncludeAns || state.printAnsOnly) ? renderWorksheetPage(entries, lessonNames, true) : ""}
+      </div>
+    `;
+  }
+
+  function renderWorksheetPage(entries, lessonNames, isAnswer) {
+    const badge = isAnswer ? "【解答頁】" : "";
+    const headerHtml = (subtitle) => `
+      <div class="kc-a4-head">
+        <h3 class="kc-a4-title">${esc(state.pub)} ${esc(state.grade)}・${esc(subtitle)} ${badge}</h3>
+        <div class="kc-a4-meta">
+          <span>範圍：${esc(lessonNames)}</span>
+          ${isAnswer ? "" : "<span>班級：＿＿＿　姓名：＿＿＿＿＿　日期：＿＿/＿＿</span>"}
+        </div>
+      </div>
+    `;
+
+    if (state.printType === "vocab") {
+      const cols = state.printBlankGrid
+        ? Array.from({ length: 10 }, () => ({ chars: ["", "", "", "", "", ""], zys: ["", "", "", "", "", ""] }))
+        : entries.slice(0, 12).map((e) => {
+            const info = CHAR_DB[e.char];
+            const word = info.w[0] ? info.w[0][0] : info.c;
+            const zyList = info.w[0] ? info.w[0][1].split(/\s+/) : [info.z];
+            return {
+              chars: [info.c, ...[...word]],
+              zys: [info.z, ...zyList]
+            };
+          });
+
+      return `
+        <div class="kc-a4-page">
+          ${headerHtml("生字語詞練習表")}
+          <div class="kc-rtl-cols">
+            ${cols.map((col) => `
+              <div class="kc-ws-col">
+                ${col.chars.map((ch, i) => `
+                  <div class="kc-ws-cell">
+                    <div class="kc-ws-box ${!isAnswer && i > 0 ? "blank-char" : ""}">
+                      <span>${isAnswer || i === 0 ? esc(ch) : ""}</span>
+                    </div>
+                    <div class="kc-ws-zy">${col.zys[i] ? renderZhuyin(col.zys[i], "sm") : ""}</div>
+                  </div>
+                `).join("")}
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.printType === "stroke") {
+      const repeat = state.printStrokeFull ? 5 : 2;
+      return `
+        <div class="kc-a4-page">
+          ${headerHtml("生字筆順描紅練習紙")}
+          <div class="kc-rtl-cols">
+            ${entries.slice(0, 10).map((e) => {
+              const info = CHAR_DB[e.char];
+              return `
+                <div class="kc-ws-col">
+                  <div class="kc-ws-cell">
+                    <div class="kc-ws-box"><span>${esc(info.c)}</span></div>
+                    <div class="kc-ws-zy">${renderZhuyin(info.z, "sm")}</div>
+                  </div>
+                  ${Array.from({ length: repeat }, (_, rIdx) => `
+                    <div class="kc-ws-cell">
+                      <div class="kc-ws-box ${rIdx === 0 || (state.printStrokeFull && rIdx < 2) ? "ghost" : ""}">
+                        <span>${isAnswer || rIdx === 0 || (state.printStrokeFull && rIdx < 2) ? esc(info.c) : ""}</span>
+                      </div>
+                      <div class="kc-ws-zy"></div>
+                    </div>
+                  `).join("")}
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.printType === "radical") {
+      return `
+        <div class="kc-a4-page">
+          ${headerHtml("部首測驗表")}
+          <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:14px;">
+            ${entries.map((e, idx) => {
+              const info = CHAR_DB[e.char];
+              return `
+                <div style="border:1.5px solid var(--kc-violet); border-radius:8px; padding:10px 12px; display:flex; align-items:center; justify-content:space-between;">
+                  <div style="display:flex; align-items:center; gap:8px;">
+                    <span style="font-size:12px; color:#666;">${idx + 1}.</span>
+                    <span style="font-family:var(--kc-font-kai); font-size:30px;">${esc(info.c)}</span>
+                    ${renderZhuyin(info.z, "sm")}
+                  </div>
+                  <div style="font-size:15px;">
+                    部首：（ <strong style="color:${isAnswer ? "#d5392f" : "transparent"};">${esc(info.r)}</strong> ）部
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.printType === "poly") {
+      const polyChars = Object.values(CHAR_DB).filter((c) => c.poly && c.poly.length);
+      return `
+        <div class="kc-a4-page">
+          ${headerHtml("多音字練習表")}
+          <div style="display:flex; flex-direction:column; gap:12px;">
+            ${polyChars.slice(0, 8).map((info, i) => `
+              <div style="border:1.5px solid var(--kc-violet); border-radius:8px; padding:10px 14px;">
+                <strong style="font-family:var(--kc-font-kai); font-size:24px; margin-right:10px;">${i + 1}. ${esc(info.c)}</strong>
+                ${info.poly.map((p) => `
+                  <span style="display:inline-block; margin-right:18px; font-size:15px;">
+                    讀音：（ <strong style="color:${isAnswer ? "#d5392f" : "transparent"};">${esc(p.z)}</strong> ）→ ${esc(p.words.join("、"))}
+                  </span>
+                `).join("")}
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.printType === "homo") {
+      const homoChars = entries.map((e) => CHAR_DB[e.char]).filter((c) => c.homo && c.homo.length);
+      const list = homoChars.length ? homoChars : Object.values(CHAR_DB).filter((c) => c.homo && c.homo.length).slice(0, 8);
+      return `
+        <div class="kc-a4-page">
+          ${headerHtml("同音字辨析練習表")}
+          <div style="display:grid; grid-template-columns:repeat(2, 1fr); gap:12px;">
+            ${list.slice(0, 10).map((info, i) => `
+              <div style="border:1.5px solid var(--kc-violet); border-radius:8px; padding:10px 14px; font-size:15px;">
+                <div style="font-weight:700; margin-bottom:4px;">${i + 1}. 注音：${esc(info.z)}</div>
+                <div>
+                  （ <strong style="color:${isAnswer ? "#d5392f" : "transparent"};">${esc(info.c)}</strong> ）：${esc(info.w[0] ? info.w[0][0].replace(info.c, "□") : "")}
+                  　／　
+                  （ <strong style="color:${isAnswer ? "#d5392f" : "transparent"};">${esc(info.homo[0][0])}</strong> ）：${esc(info.homo[0][1].replace(info.homo[0][0], "□"))}
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    // Idiom quiz worksheet
+    const idiomKeys = Object.keys(IDIOM_DB).slice(0, 6);
+    return `
+      <div class="kc-a4-page">
+        ${headerHtml("成語選擇題練習卷")}
+        <div style="display:flex; flex-direction:column; gap:14px;">
+          ${idiomKeys.map((k, idx) => {
+            const idm = IDIOM_DB[k];
+            const others = Object.keys(IDIOM_DB).filter((x) => x !== k).slice(idx % 5, (idx % 5) + 3);
+            const opts = [k, ...others];
+            return `
+              <div style="border-bottom:1px dashed #ccc; padding-bottom:10px; font-size:15px;">
+                <div style="margin-bottom:6px;">
+                  （ <strong style="color:${isAnswer ? "#d5392f" : "transparent"};">1</strong> ）${idx + 1}. ${esc(idm.e.replace(idm.t, "＿＿＿＿"))}
+                </div>
+                <div style="display:flex; flex-wrap:wrap; gap:14px; padding-left:18px;">
+                  ${opts.map((ok, oi) => `<span>(${oi + 1}) ${renderWordWithZy(IDIOM_DB[ok].t, IDIOM_DB[ok].z.join(" "), state.printIdiomZy, "sm")}</span>`).join("")}
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  // ==========================================================================
+  // Tab 5: 自編生字語詞練習 (WYSIWYG Studio)
+  // ==========================================================================
+  function renderEditTab() {
+    const subs = [
+      { id: "vocab", label: "生字語詞" },
+      { id: "circle", label: "自編圈詞練習" },
+      { id: "stroke", label: "筆順練習" },
+      { id: "poly", label: "多音字" },
+      { id: "homo", label: "同音字" }
+    ];
+
+    const words = state.editInput
+      .split(/[\s,，、\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const uniqueChars = [...new Set([...words.join("")].filter((c) => /[\u4e00-\u9fff]/.test(c)))];
+
+    return `
+      <div class="kc-studio-layout">
+        <aside class="kc-studio-side kc-no-print">
+          <div>
+            <h3>① 選擇題型</h3>
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">
+              ${subs.map((s) => `<button type="button" class="kc-lesson-btn ${state.editSub === s.id ? "selected" : ""}" data-edit-sub="${s.id}" style="padding:5px 11px; font-size:12.5px;">${s.label}</button>`).join("")}
+            </div>
+          </div>
+
+          <div>
+            <h3>② 練習卷標題與內容</h3>
+            <input type="text" id="kc-edit-title" class="kc-input" value="${esc(state.editTitle)}" style="margin-bottom:8px;" placeholder="輸入練習卷標題" />
+            <textarea id="kc-edit-input" class="kc-textarea" placeholder="輸入想練習的生字、語詞或孩子的名字（用空白或換行分隔）">${esc(state.editInput)}</textarea>
+            <div class="kc-btn-row" style="margin-top:8px;">
+              <button type="button" class="kc-mini-btn" id="kc-edit-fill-lesson">套用目前課次生字</button>
+              <button type="button" class="kc-mini-btn" id="kc-edit-clear-states">全部恢復顯示</button>
+            </div>
+          </div>
+
+          <div>
+            <h3>③ 格子大小與互動調整</h3>
+            <div class="kc-seg" style="margin-bottom:8px;">
+              <button type="button" data-grid-sz="lg" class="${state.editGridSize === "lg" ? "active" : ""}">低年級（2 公分）</button>
+              <button type="button" data-grid-sz="sm" class="${state.editGridSize === "sm" ? "active" : ""}">中高年級（1.5 公分）</button>
+            </div>
+            <div style="font-size:12.5px; color:var(--kc-muted); line-height:1.5;">
+              💡 直接點擊右側預覽中的任何一個字，可依序切換：<br/>
+              <strong>都顯示 → 國字空格（黃底）→ 注音空格 → 都空白</strong>
+            </div>
+          </div>
+
+          <div>
+            <h3>④ 匯出與線上練習</h3>
+            <div class="kc-btn-row">
+              <button type="button" class="kc-btn primary" id="kc-edit-print">🖨 列印／存成 PDF</button>
+              ${uniqueChars.length ? `<button type="button" class="kc-btn accent" id="kc-edit-online-stroke">✎ 線上照筆順寫（${uniqueChars.length} 字）</button>` : ""}
+            </div>
+          </div>
+
+          <div>
+            <h3>⑤ 儲存與備份練習卷</h3>
+            <div class="kc-btn-row">
+              <button type="button" class="kc-mini-btn primary" id="kc-edit-save">💾 儲存此份</button>
+              <button type="button" class="kc-mini-btn" id="kc-edit-export-json">下載成檔案</button>
+              <label class="kc-mini-btn" style="cursor:pointer;">
+                開啟檔案
+                <input type="file" id="kc-edit-import-json" accept=".json" style="display:none;" />
+              </label>
+            </div>
+            ${state.savedWorksheets.length ? `
+              <div style="margin-top:8px; display:flex; flex-direction:column; gap:6px;">
+                ${state.savedWorksheets.map((sw, idx) => `
+                  <div style="display:flex; align-items:center; justify-content:space-between; background:#fff; border:1px solid var(--kc-line); border-radius:8px; padding:5px 9px; font-size:12.5px;">
+                    <span style="cursor:pointer; font-weight:600;" data-load-ws="${idx}">${esc(sw.title)}</span>
+                    <button type="button" class="kc-mini-btn" data-del-ws="${idx}" style="padding:1px 7px;">刪</button>
+                  </div>
+                `).join("")}
+              </div>
+            ` : ""}
+          </div>
+        </aside>
+
+        <div class="kc-sheet-stage">
+          <div class="kc-a4-page">
+            <div class="kc-a4-head">
+              <h3 class="kc-a4-title">${esc(state.editTitle || "自編國語練習卷")}</h3>
+              <div class="kc-a4-meta"><span>班級：＿＿＿　姓名：＿＿＿＿＿　日期：＿＿/＿＿</span></div>
+            </div>
+            ${state.editSub === "stroke" ? `
+              <div class="kc-rtl-cols">
+                ${uniqueChars.map((ch) => {
+                  const zy = getCharZhuyin(ch);
+                  return `
+                    <div class="kc-ws-col">
+                      <div class="kc-ws-cell">
+                        <div class="kc-ws-box ${state.editGridSize === "sm" ? "sm-grid" : ""}"><span>${esc(ch)}</span></div>
+                        <div class="kc-ws-zy">${zy ? renderZhuyin(zy, "sm") : ""}</div>
+                      </div>
+                      ${[0, 1, 2, 3].map((r) => `
+                        <div class="kc-ws-cell">
+                          <div class="kc-ws-box ${state.editGridSize === "sm" ? "sm-grid" : ""} ${r < 2 ? "ghost" : ""}"><span>${r < 2 ? esc(ch) : ""}</span></div>
+                          <div class="kc-ws-zy"></div>
+                        </div>
+                      `).join("")}
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            ` : `
+              <div class="kc-rtl-cols">
+                ${words.map((word, wIdx) => `
+                  <div class="kc-ws-col">
+                    ${[...word].map((ch, cIdx) => {
+                      const key = `${wIdx}-${cIdx}`;
+                      const mode = state.editCellStates[key] || 0; // 0:all, 1:blankChar, 2:blankZy, 3:blankAll
+                      const zy = getCharZhuyin(ch);
+                      const showChar = mode === 0 || mode === 2;
+                      const showZy = mode === 0 || mode === 1;
+                      return `
+                        <div class="kc-ws-cell ${mode === 1 ? "blank-char" : ""}" data-cell-key="${key}" title="點擊切換空格狀態">
+                          <div class="kc-ws-box ${state.editGridSize === "sm" ? "sm-grid" : ""}">
+                            <span>${showChar ? esc(ch) : ""}</span>
+                          </div>
+                          <div class="kc-ws-zy">${showZy && zy ? renderZhuyin(zy, "sm") : ""}</div>
+                        </div>
+                      `;
+                    }).join("")}
+                  </div>
+                `).join("")}
+              </div>
+            `}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // ==========================================================================
+  // Tab 6: 自編照樣造句 (Vertical-RL Worksheet Studio)
+  // ==========================================================================
+  function renderSentTab() {
+    const phrases = state.sentPhraseInput.split("\n").map((s) => s.trim()).filter(Boolean);
+    const sentences = state.sentMakeInput.split("\n").map((s) => s.trim()).filter(Boolean);
+
+    const makeBlankPattern = (line) => {
+      return line.replace(/[（(][^）)]+[）)]/g, "（　　　　　）");
+    };
+
+    return `
+      <div class="kc-studio-layout">
+        <aside class="kc-studio-side kc-no-print">
+          <div>
+            <h3>① 練習卷標題</h3>
+            <input type="text" id="kc-sent-title" class="kc-input" value="${esc(state.sentTitle)}" />
+          </div>
+          <div>
+            <h3>② 照樣寫短語練習（每行一題）</h3>
+            <div style="font-size:12px; color:var(--kc-muted); margin-bottom:6px;">
+              用全形括號 <strong>（ ）</strong> 把要替換的詞框起來，系統會自動產生 2 行填空練習！
+            </div>
+            <textarea id="kc-sent-phrase" class="kc-textarea">${esc(state.sentPhraseInput)}</textarea>
+          </div>
+          <div>
+            <h3>③ 造句練習（每行一題）</h3>
+            <div style="font-size:12px; color:var(--kc-muted); margin-bottom:6px;">
+              可輸入句型關聯詞（如「一……就……」）或用 <strong>（ ）</strong> 標記仿寫處。
+            </div>
+            <textarea id="kc-sent-make" class="kc-textarea">${esc(state.sentMakeInput)}</textarea>
+          </div>
+          <div>
+            <label class="kc-check-label">
+              <input type="checkbox" id="kc-sent-zy" ${state.sentShowZy ? "checked" : ""} />
+              國字旁邊加注音
+            </label>
+          </div>
+          <div class="kc-btn-row">
+            <button type="button" class="kc-btn primary" id="kc-sent-print">🖨 列印／存成 PDF</button>
+            <button type="button" class="kc-mini-btn" id="kc-sent-preset-low">低年級範例</button>
+            <button type="button" class="kc-mini-btn" id="kc-sent-preset-high">中高年級範例</button>
+          </div>
+        </aside>
+
+        <div class="kc-sheet-stage">
+          <div class="kc-a4-page">
+            <div class="kc-a4-head">
+              <h3 class="kc-a4-title">${esc(state.sentTitle)}</h3>
+              <div class="kc-a4-meta"><span>班級：＿＿＿　姓名：＿＿＿＿＿　日期：＿＿/＿＿</span></div>
+            </div>
+
+            <div class="kc-vertical-paper-wrap">
+              <div class="kc-vertical-paper">
+                ${phrases.length ? `
+                  <div class="kc-v-sec-title">一、照樣寫短語練習</div>
+                  ${phrases.map((line, i) => `
+                    <div>${i + 1}. 例：${renderTextAutoZy(line, state.sentShowZy, "sm")}</div>
+                    <div>　① ${esc(makeBlankPattern(line))}</div>
+                    <div>　② ${esc(makeBlankPattern(line))}</div>
+                  `).join("")}
+                ` : ""}
+
+                ${sentences.length ? `
+                  <div class="kc-v-sec-title" style="margin-right:14px;">二、造句練習</div>
+                  ${sentences.map((line, i) => `
+                    <div>${i + 1}. <strong>${renderTextAutoZy(line, state.sentShowZy, "sm")}</strong></div>
+                    <div>　造句：</div>
+                    <div>　</div>
+                  `).join("")}
+                ` : ""}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // ==========================================================================
+  // Event Binding
+  // ==========================================================================
+  function bindEvents() {
+    // Brand Home
+    const brand = document.getElementById("kc-brand-home");
+    if (brand) {
+      brand.onclick = () => {
+        state.tab = "overview";
+        state.searchQuery = "";
+        savePersisted();
+        render();
+      };
+    }
+
+    // Search input
+    const searchInput = document.getElementById("kc-search-input");
+    if (searchInput) {
+      searchInput.oninput = (e) => {
+        state.searchQuery = e.target.value;
+        render();
+        const fresh = document.getElementById("kc-search-input");
+        if (fresh) {
+          fresh.focus();
+          fresh.setSelectionRange(fresh.value.length, fresh.value.length);
+        }
+      };
+    }
+    const dictFocus = document.getElementById("kc-dict-focus");
+    if (dictFocus && searchInput) dictFocus.onclick = () => searchInput.focus();
+
+    const searchClear = document.getElementById("kc-search-clear");
+    if (searchClear) searchClear.onclick = () => { state.searchQuery = ""; render(); };
+
+    const closeSearch = document.getElementById("kc-close-search");
+    if (closeSearch) closeSearch.onclick = () => { state.searchQuery = ""; render(); };
+
+    document.querySelectorAll("[data-quick-search]").forEach((btn) => {
+      btn.onclick = () => { state.searchQuery = btn.dataset.quickSearch; render(); };
+    });
+
+    document.querySelectorAll("[data-jump-lesson]").forEach((btn) => {
+      btn.onclick = () => {
+        const [pub, grade, lid, ch] = btn.dataset.jumpLesson.split("|");
+        state.pub = pub;
+        state.grade = grade;
+        state.selectedLessons = [lid];
+        state.tab = "overview";
+        state.searchQuery = "";
+        const entries = getActiveCharEntries(true);
+        const found = entries.findIndex((e) => e.char === ch);
+        state.activeCharIdx = found >= 0 ? found : 0;
+        savePersisted();
+        render();
+      };
+    });
+
+    document.querySelectorAll("[data-jump-custom-stroke]").forEach((btn) => {
+      btn.onclick = () => {
+        const ch = btn.dataset.jumpCustomStroke;
+        state.strokeCustomChars = [ch];
+        state.strokeCharIdx = 0;
+        state.strokeStep = 0;
+        state.strokeCompleted = false;
+        state.strokeErrorsOnChar = 0;
+        state.strokeErrorsOnStep = 0;
+        state.strokeUserStrokes = [];
+        state.tab = "stroke";
+        state.searchQuery = "";
+        savePersisted();
+        render();
+      };
+    });
+
+    // Publisher / Grade / Lessons
+    document.querySelectorAll("[data-pub]").forEach((btn) => {
+      btn.onclick = () => {
+        state.pub = btn.dataset.pub;
+        const first = getGradeLessons()[0];
+        state.selectedLessons = first ? [first.id] : [];
+        state.activeCharIdx = 0;
+        state.strokeCustomChars = null;
+        state.strokeCharIdx = 0;
+        state.quizQuestions = [];
+        savePersisted();
+        render();
+      };
+    });
+
+    document.querySelectorAll("[data-grade]").forEach((btn) => {
+      btn.onclick = () => {
+        state.grade = btn.dataset.grade;
+        const first = getGradeLessons()[0];
+        state.selectedLessons = first ? [first.id] : [];
+        state.activeCharIdx = 0;
+        state.strokeCustomChars = null;
+        state.strokeCharIdx = 0;
+        state.quizQuestions = [];
+        savePersisted();
+        render();
+      };
+    });
+
+    document.querySelectorAll("[data-lesson]").forEach((btn) => {
+      btn.onclick = () => {
+        const lid = btn.dataset.lesson;
+        if (state.selectedLessons.includes(lid)) {
+          if (state.selectedLessons.length > 1) {
+            state.selectedLessons = state.selectedLessons.filter((x) => x !== lid);
+          }
+        } else {
+          state.selectedLessons = [...state.selectedLessons, lid];
+        }
+        state.activeCharIdx = 0;
+        state.strokeCustomChars = null;
+        state.strokeCharIdx = 0;
+        state.quizQuestions = [];
+        savePersisted();
+        render();
+      };
+    });
+
+    const btnAll = document.getElementById("kc-lesson-all");
+    if (btnAll) {
+      btnAll.onclick = () => {
+        state.selectedLessons = getGradeLessons().map((l) => l.id);
+        state.activeCharIdx = 0;
+        state.quizQuestions = [];
+        savePersisted();
+        render();
+      };
+    }
+    const btnClear = document.getElementById("kc-lesson-clear");
+    if (btnClear) {
+      btnClear.onclick = () => {
+        const first = getGradeLessons()[0];
+        state.selectedLessons = first ? [first.id] : [];
+        state.activeCharIdx = 0;
+        state.quizQuestions = [];
+        savePersisted();
+        render();
+      };
+    }
+    const btnDone = document.getElementById("kc-lesson-done");
+    if (btnDone) btnDone.onclick = () => { state.panelOpen = false; render(); };
+
+    const btnTogglePanel = document.getElementById("kc-toggle-panel");
+    if (btnTogglePanel) btnTogglePanel.onclick = () => { state.panelOpen = true; render(); };
+
+    // Tabs
+    document.querySelectorAll("[data-tab]").forEach((btn) => {
+      btn.onclick = () => {
+        stopStrokeAnim();
+        state.tab = btn.dataset.tab;
+        if (state.tab === "quiz") buildQuizQuestions();
+        savePersisted();
+        render();
+      };
+    });
+
+    // Global speech buttons
+    document.querySelectorAll("[data-speak]").forEach((el) => {
+      el.onclick = () => speakText(el.dataset.speak);
+    });
+
+    // Overview Tab controls
+    document.querySelectorAll("[data-word-zy]").forEach((btn) => {
+      btn.onclick = () => { state.showWordZy = btn.dataset.wordZy === "on"; savePersisted(); render(); };
+    });
+    document.querySelectorAll("[data-tts]").forEach((btn) => {
+      btn.onclick = () => { state.ttsEnabled = btn.dataset.tts === "on"; savePersisted(); render(); };
+    });
+    document.querySelectorAll("[data-char-idx]").forEach((btn) => {
+      btn.onclick = () => { state.activeCharIdx = Number(btn.dataset.charIdx); render(); };
+    });
+    const prevTop = document.getElementById("kc-prev-char-top");
+    if (prevTop) prevTop.onclick = () => { if (state.activeCharIdx > 0) { state.activeCharIdx--; render(); } };
+    const nextTop = document.getElementById("kc-next-char-top");
+    if (nextTop) nextTop.onclick = () => { state.activeCharIdx++; render(); };
+
+    const toggleDef = document.getElementById("kc-toggle-def");
+    if (toggleDef) toggleDef.onclick = () => { state.showDef = !state.showDef; render(); };
+
+    document.querySelectorAll("[data-jump-stroke]").forEach((btn) => {
+      btn.onclick = () => {
+        const target = btn.dataset.jumpStroke;
+        state.strokeCustomChars = null;
+        state.strokeOnlyMistakes = false;
+        state.strokeIncludeRead = true;
+        const q = getStrokeQueue();
+        const idx = q.findIndex((x) => x.char === target);
+        state.tab = "stroke";
+        savePersisted();
+        selectStrokeChar(idx >= 0 ? idx : 0);
+      };
+    });
+
+    // Idiom Modal
+    document.querySelectorAll("[data-open-idiom]").forEach((btn) => {
+      btn.onclick = () => { state.idiomModalKey = btn.dataset.openIdiom; render(); };
+    });
+    const modalClose = document.getElementById("kc-modal-close");
+    if (modalClose) modalClose.onclick = () => { state.idiomModalKey = null; render(); };
+    const modalBackdrop = document.getElementById("kc-modal-backdrop");
+    if (modalBackdrop) {
+      modalBackdrop.onclick = (e) => {
+        if (e.target === modalBackdrop) { state.idiomModalKey = null; render(); }
+      };
+    }
+
+    // Stroke Tab controls
+    const skBack = document.getElementById("kc-stroke-back");
+    if (skBack) skBack.onclick = () => { stopStrokeAnim(); state.tab = "overview"; render(); };
+    const skExitCustom = document.getElementById("kc-stroke-exit-custom");
+    if (skExitCustom) skExitCustom.onclick = () => { state.strokeCustomChars = null; selectStrokeChar(0); };
+
+    const chkRead = document.getElementById("kc-chk-read");
+    if (chkRead) chkRead.onchange = (e) => { state.strokeIncludeRead = e.target.checked; savePersisted(); selectStrokeChar(0); };
+    const chkMistakes = document.getElementById("kc-chk-mistakes");
+    if (chkMistakes) chkMistakes.onchange = (e) => { state.strokeOnlyMistakes = e.target.checked; savePersisted(); selectStrokeChar(0); };
+    const btnClearRec = document.getElementById("kc-clear-stroke-records");
+    if (btnClearRec) {
+      btnClearRec.onclick = () => {
+        state.strokeStars = {};
+        state.strokeMistakes = {};
+        state.strokeOnlyMistakes = false;
+        savePersisted();
+        selectStrokeChar(0);
+      };
+    }
+
+    document.querySelectorAll("[data-stroke-idx]").forEach((btn) => {
+      btn.onclick = () => selectStrokeChar(Number(btn.dataset.strokeIdx));
+    });
+    document.querySelectorAll("[data-sk-mode]").forEach((btn) => {
+      btn.onclick = () => {
+        state.strokeMode = btn.dataset.skMode;
+        savePersisted();
+        selectStrokeChar(state.strokeCharIdx);
+      };
+    });
+
+    const skReplay = document.getElementById("kc-sk-replay");
+    if (skReplay) {
+      skReplay.onclick = () => {
+        const q = getStrokeQueue();
+        const ch = q[state.strokeCharIdx].char;
+        if (STROKE_DB[ch]) animateStrokes(ch, STROKE_DB[ch], 0);
+      };
+    }
+    const skPlayAll = document.getElementById("kc-sk-play-all");
+    if (skPlayAll) {
+      skPlayAll.onclick = () => {
+        if (state.strokeLessonPlaying) {
+          state.strokeLessonPlaying = false;
+          stopStrokeAnim();
+          render();
+        } else {
+          state.strokeLessonPlaying = true;
+          const q = getStrokeQueue();
+          const ch = q[state.strokeCharIdx].char;
+          render();
+          if (STROKE_DB[ch]) animateStrokes(ch, STROKE_DB[ch], 0);
+        }
+      };
+    }
+    const skHint = document.getElementById("kc-sk-hint");
+    if (skHint) {
+      skHint.onclick = () => {
+        state.strokeShowHint = true;
+        const q = getStrokeQueue();
+        const ch = q[state.strokeCharIdx].char;
+        if (STROKE_DB[ch]) animateStrokes(ch, STROKE_DB[ch], state.strokeStep);
+      };
+    }
+    const skFreeDone = document.getElementById("kc-sk-free-done");
+    if (skFreeDone) {
+      skFreeDone.onclick = () => {
+        const q = getStrokeQueue();
+        const ch = q[state.strokeCharIdx].char;
+        state.strokeStars[ch] = 3;
+        state.strokeMsg = `好棒！完成「${ch}」的描紅練習，獲得 ★★★！`;
+        state.strokeMsgType = "ok";
+        savePersisted();
+        playChime("win");
+        render();
+      };
+    }
+    const skPrev = document.getElementById("kc-sk-prev");
+    if (skPrev) skPrev.onclick = () => { if (state.strokeCharIdx > 0) selectStrokeChar(state.strokeCharIdx - 1); };
+    const skNext = document.getElementById("kc-sk-next");
+    if (skNext) skNext.onclick = () => selectStrokeChar(state.strokeCharIdx + 1);
+    const skReset = document.getElementById("kc-sk-reset");
+    if (skReset) skReset.onclick = () => selectStrokeChar(state.strokeCharIdx);
+
+    const optGhost = document.getElementById("kc-opt-ghost");
+    if (optGhost) optGhost.onchange = (e) => { state.strokeGhost = e.target.checked; savePersisted(); render(); };
+    const optAuto = document.getElementById("kc-opt-autoplay");
+    if (optAuto) optAuto.onchange = (e) => { state.strokeAutoPlay = e.target.checked; savePersisted(); };
+    const optSfx = document.getElementById("kc-opt-sfx");
+    if (optSfx) optSfx.onchange = (e) => { state.strokeSfx = e.target.checked; savePersisted(); };
+    const optBrush = document.getElementById("kc-opt-brush");
+    if (optBrush) optBrush.onchange = (e) => { state.strokeBrushSfx = e.target.checked; savePersisted(); };
+
+    // Quiz Tab controls
+    const qBack = document.getElementById("kc-quiz-back");
+    if (qBack) qBack.onclick = () => { state.tab = "overview"; render(); };
+
+    document.querySelectorAll("[data-quiz-sub]").forEach((btn) => {
+      btn.onclick = () => {
+        state.quizSub = btn.dataset.quizSub;
+        buildQuizQuestions();
+        render();
+      };
+    });
+    document.querySelectorAll("[data-quiz-zy]").forEach((btn) => {
+      btn.onclick = () => {
+        state.quizHideZy = btn.dataset.quizZy === "hide";
+        render();
+      };
+    });
+    document.querySelectorAll("[data-quiz-pick]").forEach((btn) => {
+      btn.onclick = () => {
+        const idx = Number(btn.dataset.quizPick);
+        const q = state.quizQuestions[state.quizIdx];
+        state.quizAnswered = true;
+        state.quizPicked = idx;
+        if (q.options[idx].correct) {
+          state.quizScore++;
+          playChime("ok");
+        } else {
+          playChime("err");
+        }
+        render();
+      };
+    });
+    const qNext = document.getElementById("kc-quiz-next");
+    if (qNext) {
+      qNext.onclick = () => {
+        state.quizIdx++;
+        state.quizAnswered = false;
+        state.quizPicked = null;
+        render();
+      };
+    }
+    const qRestart = document.getElementById("kc-quiz-restart");
+    if (qRestart) qRestart.onclick = () => { buildQuizQuestions(); render(); };
+
+    const hwClear = document.getElementById("kc-hw-clear");
+    if (hwClear) hwClear.onclick = () => initQuizHandwriteCanvas();
+    const hwSubmit = document.getElementById("kc-hw-submit");
+    if (hwSubmit && hwCanvas) {
+      hwSubmit.onclick = () => {
+        state.quizHwDataUrl = hwCanvas.toDataURL("image/png");
+        state.quizHwRevealed = true;
+        render();
+      };
+    }
+    const hwRetry = document.getElementById("kc-hw-retry");
+    if (hwRetry) hwRetry.onclick = () => { state.quizHwRevealed = false; render(); };
+    const hwOk = document.getElementById("kc-hw-mark-ok");
+    if (hwOk) {
+      hwOk.onclick = () => {
+        state.quizScore++;
+        state.quizIdx++;
+        state.quizHwRevealed = false;
+        playChime("ok");
+        render();
+      };
+    }
+    const hwWrong = document.getElementById("kc-hw-mark-wrong");
+    if (hwWrong) {
+      hwWrong.onclick = () => {
+        state.quizIdx++;
+        state.quizHwRevealed = false;
+        render();
+      };
+    }
+
+    // Print Tab controls
+    document.querySelectorAll("[data-print-type]").forEach((btn) => {
+      btn.onclick = () => { state.printType = btn.dataset.printType; render(); };
+    });
+    document.querySelectorAll("[data-print-blank]").forEach((btn) => {
+      btn.onclick = () => { state.printBlankGrid = btn.dataset.printBlank === "1"; render(); };
+    });
+    document.querySelectorAll("[data-print-sfull]").forEach((btn) => {
+      btn.onclick = () => { state.printStrokeFull = btn.dataset.printSfull === "1"; render(); };
+    });
+    const printIdmZy = document.getElementById("kc-print-idm-zy");
+    if (printIdmZy) printIdmZy.onchange = (e) => { state.printIdiomZy = e.target.checked; render(); };
+    const printAns = document.getElementById("kc-print-ans");
+    if (printAns) printAns.onchange = (e) => { state.printIncludeAns = e.target.checked; render(); };
+    const printAnsOnly = document.getElementById("kc-print-ans-only");
+    if (printAnsOnly) printAnsOnly.onchange = (e) => { state.printAnsOnly = e.target.checked; render(); };
+    const doPrint = document.getElementById("kc-do-print");
+    if (doPrint) doPrint.onclick = () => window.print();
+
+    // Edit Custom Worksheet Tab controls
+    document.querySelectorAll("[data-edit-sub]").forEach((btn) => {
+      btn.onclick = () => { state.editSub = btn.dataset.editSub; render(); };
+    });
+    const editTitle = document.getElementById("kc-edit-title");
+    if (editTitle) {
+      editTitle.oninput = (e) => {
+        state.editTitle = e.target.value;
+        const h = document.querySelector(".kc-a4-title");
+        if (h) h.textContent = state.editTitle || "自編國語練習卷";
+      };
+    }
+    const editInput = document.getElementById("kc-edit-input");
+    if (editInput) {
+      editInput.oninput = (e) => {
+        state.editInput = e.target.value;
+        render();
+        const el = document.getElementById("kc-edit-input");
+        if (el) {
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        }
+      };
+    }
+    const editFill = document.getElementById("kc-edit-fill-lesson");
+    if (editFill) {
+      editFill.onclick = () => {
+        const entries = getActiveCharEntries(false);
+        state.editInput = entries.map((e) => (CHAR_DB[e.char].w[0] ? CHAR_DB[e.char].w[0][0] : e.char)).join(" ");
+        state.editCellStates = {};
+        render();
+      };
+    }
+    const editReset = document.getElementById("kc-edit-clear-states");
+    if (editReset) editReset.onclick = () => { state.editCellStates = {}; render(); };
+
+    document.querySelectorAll("[data-grid-sz]").forEach((btn) => {
+      btn.onclick = () => { state.editGridSize = btn.dataset.gridSz; render(); };
+    });
+    document.querySelectorAll("[data-cell-key]").forEach((cell) => {
+      cell.onclick = () => {
+        const k = cell.dataset.cellKey;
+        state.editCellStates[k] = ((state.editCellStates[k] || 0) + 1) % 4;
+        render();
+      };
+    });
+    const editPrint = document.getElementById("kc-edit-print");
+    if (editPrint) editPrint.onclick = () => window.print();
+
+    const editOnlineStroke = document.getElementById("kc-edit-online-stroke");
+    if (editOnlineStroke) {
+      editOnlineStroke.onclick = () => {
+        const chars = [...new Set([...state.editInput].filter((c) => /[\u4e00-\u9fff]/.test(c)))];
+        if (!chars.length) return;
+        state.strokeCustomChars = chars;
+        state.tab = "stroke";
+        selectStrokeChar(0);
+      };
+    }
+    const editSave = document.getElementById("kc-edit-save");
+    if (editSave) {
+      editSave.onclick = () => {
+        state.savedWorksheets.unshift({
+          title: state.editTitle || "自編練習卷",
+          input: state.editInput,
+          sub: state.editSub,
+          cellStates: { ...state.editCellStates }
+        });
+        state.savedWorksheets = state.savedWorksheets.slice(0, 12);
+        savePersisted();
+        render();
+      };
+    }
+    document.querySelectorAll("[data-load-ws]").forEach((el) => {
+      el.onclick = () => {
+        const sw = state.savedWorksheets[Number(el.dataset.loadWs)];
+        if (!sw) return;
+        state.editTitle = sw.title;
+        state.editInput = sw.input;
+        state.editSub = sw.sub || "vocab";
+        state.editCellStates = { ...(sw.cellStates || {}) };
+        render();
+      };
+    });
+    document.querySelectorAll("[data-del-ws]").forEach((el) => {
+      el.onclick = () => {
+        state.savedWorksheets.splice(Number(el.dataset.delWs), 1);
+        savePersisted();
+        render();
+      };
+    });
+    const editExport = document.getElementById("kc-edit-export-json");
+    if (editExport) {
+      editExport.onclick = () => {
+        const blob = new Blob([JSON.stringify({
+          title: state.editTitle,
+          input: state.editInput,
+          sub: state.editSub,
+          cellStates: state.editCellStates
+        }, null, 2)], { type: "application/json" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `${state.editTitle || "worksheet"}.json`;
+        a.click();
+      };
+    }
+    const editImport = document.getElementById("kc-edit-import-json");
+    if (editImport) {
+      editImport.onchange = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const d = JSON.parse(reader.result);
+            if (d.title) state.editTitle = d.title;
+            if (d.input) state.editInput = d.input;
+            if (d.sub) state.editSub = d.sub;
+            if (d.cellStates) state.editCellStates = d.cellStates;
+            render();
+          } catch (_) {}
+        };
+        reader.readAsText(file);
+      };
+    }
+
+    // Sentence Builder Tab controls
+    const sentTitle = document.getElementById("kc-sent-title");
+    if (sentTitle) {
+      sentTitle.oninput = (e) => {
+        state.sentTitle = e.target.value;
+        const h = document.querySelector(".kc-a4-title");
+        if (h) h.textContent = state.sentTitle;
+      };
+    }
+    const sentPhrase = document.getElementById("kc-sent-phrase");
+    if (sentPhrase) {
+      sentPhrase.oninput = (e) => {
+        state.sentPhraseInput = e.target.value;
+        render();
+        const el = document.getElementById("kc-sent-phrase");
+        if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+      };
+    }
+    const sentMake = document.getElementById("kc-sent-make");
+    if (sentMake) {
+      sentMake.oninput = (e) => {
+        state.sentMakeInput = e.target.value;
+        render();
+        const el = document.getElementById("kc-sent-make");
+        if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+      };
+    }
+    const sentZy = document.getElementById("kc-sent-zy");
+    if (sentZy) sentZy.onchange = (e) => { state.sentShowZy = e.target.checked; render(); };
+    const sentPrint = document.getElementById("kc-sent-print");
+    if (sentPrint) sentPrint.onclick = () => window.print();
+    const sentLow = document.getElementById("kc-sent-preset-low");
+    if (sentLow) {
+      sentLow.onclick = () => {
+        state.sentPhraseInput = "（白白胖胖）的（小雲朵）\n（開開心心）地（唱著歌）\n（又香又甜）的（水果）";
+        state.sentMakeInput = "一起……\n只要……就……";
+        render();
+      };
+    }
+    const sentHigh = document.getElementById("kc-sent-preset-high");
+    if (sentHigh) {
+      sentHigh.onclick = () => {
+        state.sentPhraseInput = "（引人入勝）的（冒險故事）\n（精益求精）地（打磨作品）";
+        state.sentMakeInput = "不但……而且……\n即使……依然……\n自從（學會時間管理），我就（能更從容地完成功課）。";
+        render();
+      };
+    }
+  }
+
+  // Boot
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", render);
+  } else {
+    render();
+  }
+})();
