@@ -9,9 +9,10 @@
 
   // 預設狀態
   const defaultPersisted = {
+    subject: "chinese", // 'chinese' | 'math'
     pub: "康軒版",
-    grade: "二年級",
-    selectedLessons: ["k2-1"],
+    grade: "三年級",
+    selectedLessons: ["k3-1"],
     tab: "overview",
     showWordZy: false,
     ttsEnabled: true,
@@ -24,6 +25,11 @@
     strokeBrushSfx: false,
     strokeStars: {},     // { char: 1..3 }
     strokeMistakes: {},  // { char: count }
+    mathPub: "康軒版",
+    mathGrade: "三年級",
+    mathUnits: ["mk3-1"],
+    mathTab: "practice", // 'summary' | 'practice' | 'quiz' | 'print'
+    mathStars: 0,
     savedWorksheets: [],
     savedSentences: []
   };
@@ -38,6 +44,8 @@
         ...parsed,
         strokeStars: parsed.strokeStars || {},
         strokeMistakes: parsed.strokeMistakes || {},
+        mathUnits: parsed.mathUnits || defaultPersisted.mathUnits,
+        mathStars: Number(parsed.mathStars || 0),
         savedWorksheets: parsed.savedWorksheets || [],
         savedSentences: parsed.savedSentences || []
       };
@@ -49,6 +57,7 @@
   function savePersisted() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        subject: state.subject,
         pub: state.pub,
         grade: state.grade,
         selectedLessons: state.selectedLessons,
@@ -64,6 +73,11 @@
         strokeBrushSfx: state.strokeBrushSfx,
         strokeStars: state.strokeStars,
         strokeMistakes: state.strokeMistakes,
+        mathPub: state.mathPub,
+        mathGrade: state.mathGrade,
+        mathUnits: state.mathUnits,
+        mathTab: state.mathTab,
+        mathStars: state.mathStars,
         savedWorksheets: state.savedWorksheets,
         savedSentences: state.savedSentences
       }));
@@ -92,6 +106,14 @@
     strokeAnimTimer: null,
     strokeLessonPlaying: false,
 
+    // Mandarin Dictation (看注音寫生字) runtime
+    dictIdx: 0,
+    dictShowWordHint: true,
+    dictIncludeRead: false,
+    dictRevealed: false,
+    dictDataUrl: "",
+    dictPassed: {}, // { char: true }
+
     // Quiz runtime
     quizSub: "radical", // 'radical' | 'handwrite' | 'idiom' | 'zhuyin'
     quizHideZy: false,
@@ -104,7 +126,7 @@
     quizHwDataUrl: "",
 
     // Print Worksheet runtime
-    printType: "vocab", // 'vocab' | 'radical' | 'stroke' | 'poly' | 'homo' | 'idiom'
+    printType: "vocab", // 'vocab' | 'dictation' | 'radical' | 'stroke' | 'poly' | 'homo' | 'idiom'
     printBlankGrid: false,
     printStrokeFull: false,
     printIncludeAns: true,
@@ -122,7 +144,22 @@
     sentTitle: "照樣寫短語與造句練習卷",
     sentShowZy: false,
     sentPhraseInput: "（閃閃發光）的（星星）\n（開開心心）地（去上學）\n在（操場上）（快樂地奔跑）",
-    sentMakeInput: "一……就……\n不但……而且……\n自從（升上二年級），我就（每天自己整理書包）。"
+    sentMakeInput: "一……就……\n不但……而且……\n自從（升上二年級），我就（每天自己整理書包）。",
+
+    // Math Subject runtime
+    mathPanelOpen: true,
+    mathCurrentQ: null,
+    mathAnswered: false,
+    mathPicked: null,
+    mathScratchColor: "#3d3131",
+    mathQuizQs: [],
+    mathQuizIdx: 0,
+    mathQuizScore: 0,
+    mathQuizAnswered: false,
+    mathQuizPicked: null,
+    mathWsQs: [],
+    mathWsIncludeAns: true,
+    mathWsAnsOnly: false
   };
 
   // ==========================================================================
@@ -319,7 +356,7 @@
   }
 
   function getTotalStars() {
-    return Object.values(state.strokeStars).reduce((a, b) => a + b, 0);
+    return Object.values(state.strokeStars).reduce((a, b) => a + b, 0) + (state.mathStars || 0);
   }
 
   function findCharAppearances(ch) {
@@ -350,80 +387,104 @@
     const root = document.getElementById("kc-root");
     if (!root) return;
 
+    const isMath = state.subject === "math";
     const lessons = getGradeLessons();
     const selectedLessons = getSelectedLessonsList();
     const mistakeCount = Object.values(state.strokeMistakes).filter((n) => n > 0).length;
+    const mathUnits = getMathGradeUnits();
+    const selectedMathUnits = getSelectedMathUnits();
 
     root.innerHTML = `
       <div class="kc-app">
         <div class="kc-top-strip kc-no-print">
-          <strong>陸小虎國語學習站</strong>・國小國語生字、直排注音、部首、筆順、成語與 A4 練習卷
+          <strong>陸小虎學習站</strong>・國小一～六年級國語生字聽寫、筆順描紅、數學圖解互動與 A4 練習卷
         </div>
 
         <div class="kc-wrap">
           ${renderHeader()}
-          ${state.searchQuery.trim() ? renderSearchPanel() : ""}
-          ${renderSelectorPanel(lessons, selectedLessons)}
-          ${renderTabsRow()}
+          ${!isMath && state.searchQuery.trim() ? renderSearchPanel() : ""}
+          ${isMath ? renderMathSelectorPanel(mathUnits, selectedMathUnits) : renderSelectorPanel(lessons, selectedLessons)}
+          ${isMath ? renderMathTabsRow() : renderTabsRow()}
 
           <main id="kc-main-view">
-            ${state.tab === "overview" ? renderOverviewTab(selectedLessons) : ""}
-            ${state.tab === "stroke" ? renderStrokeTab(mistakeCount) : ""}
-            ${state.tab === "quiz" ? renderQuizTab() : ""}
-            ${state.tab === "print" ? renderPrintTab(selectedLessons) : ""}
-            ${state.tab === "edit" ? renderEditTab() : ""}
-            ${state.tab === "sent" ? renderSentTab() : ""}
+            ${!isMath ? `
+              ${state.tab === "overview" ? renderOverviewTab(selectedLessons) : ""}
+              ${state.tab === "stroke" ? renderStrokeTab(mistakeCount) : ""}
+              ${state.tab === "dictation" ? renderDictationTab(selectedLessons) : ""}
+              ${state.tab === "quiz" ? renderQuizTab() : ""}
+              ${state.tab === "print" ? renderPrintTab(selectedLessons) : ""}
+              ${state.tab === "edit" ? renderEditTab() : ""}
+              ${state.tab === "sent" ? renderSentTab() : ""}
+            ` : `
+              ${state.mathTab === "summary" ? renderMathSummaryTab(selectedMathUnits) : ""}
+              ${state.mathTab === "practice" ? renderMathPracticeTab(selectedMathUnits) : ""}
+              ${state.mathTab === "quiz" ? renderMathQuizTab(selectedMathUnits) : ""}
+              ${state.mathTab === "print" ? renderMathPrintTab(selectedMathUnits) : ""}
+            `}
           </main>
 
           <footer class="kc-footer kc-no-print">
-            陸小虎國語學習站・支援南一、康軒、翰林一至六年級 115 上學期完整課次、筆順描紅、部首成語小測驗與 A4 練習卷列印。練習紀錄自動儲存在此瀏覽器中。
+            陸小虎學習站・支援南一、康軒、翰林一至六年級 115 上學期完整國語課次與數學單元、看注音寫生字、筆順描紅、計算紙練習與 A4 練習卷列印。練習紀錄自動儲存在此瀏覽器中。
           </footer>
         </div>
 
-        ${state.idiomModalKey ? renderIdiomModal(state.idiomModalKey) : ""}
+        ${!isMath && state.idiomModalKey ? renderIdiomModal(state.idiomModalKey) : ""}
       </div>
     `;
 
     bindEvents();
 
     // Post-render canvas initialization
-    if (state.tab === "stroke") {
-      initStrokeCanvas();
-    } else if (state.tab === "quiz" && state.quizSub === "handwrite" && !state.quizHwRevealed) {
-      initQuizHandwriteCanvas();
+    if (!isMath) {
+      if (state.tab === "stroke") {
+        initStrokeCanvas();
+      } else if (state.tab === "dictation" && !state.dictRevealed) {
+        initDictationCanvas();
+      } else if (state.tab === "quiz" && state.quizSub === "handwrite" && !state.quizHwRevealed) {
+        initQuizHandwriteCanvas();
+      }
+    } else if (state.mathTab === "practice") {
+      initMathScratchCanvas();
     }
   }
 
   function renderHeader() {
     const totalStars = getTotalStars();
+    const isMath = state.subject === "math";
     return `
       <header class="kc-header kc-no-print">
-        <div class="kc-brand" id="kc-brand-home" title="回到生字總覽">
+        <div class="kc-brand" id="kc-brand-home" title="回到學習站首頁">
           <div class="kc-avatar">${getLogoHtml()}</div>
           <div>
-            <h1 class="kc-brand-title">陸小虎國語學習站</h1>
-            <div class="kc-brand-sub">陪陸小虎快樂打底・每日進步一點點</div>
-            <div class="kc-brand-en">LU XIAO HU · CHINESE E-LEARNING</div>
+            <h1 class="kc-brand-title">陸小虎學習站</h1>
+            <div class="kc-brand-sub">陪陸小虎快樂打底・國語數學每天進步一點點</div>
+            <div class="kc-brand-en">LU XIAO HU · E-LEARNING</div>
           </div>
         </div>
 
         <div class="kc-header-right">
-          <button type="button" class="kc-dict-badge" id="kc-dict-focus" title="查國字">字</button>
-          <div class="kc-search-box">
-            <span class="kc-search-icon">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-            </span>
-            <input
-              type="text"
-              id="kc-search-input"
-              class="kc-search-input"
-              placeholder="查國字（例如：愛、年、為）"
-              value="${esc(state.searchQuery)}"
-              autocomplete="off"
-            />
-            <button type="button" id="kc-search-clear" class="kc-search-clear ${state.searchQuery ? "show" : ""}" aria-label="清除搜尋">✕</button>
+          <div class="kc-subject-switch" role="tablist" aria-label="切換科目">
+            <button type="button" data-subject="chinese" class="${!isMath ? "active" : ""}">📖 國語</button>
+            <button type="button" data-subject="math" class="${isMath ? "active" : ""}">🔢 數學</button>
           </div>
-          <span class="kc-star-pill" title="筆順練習累計星星">★ ${totalStars} 顆星</span>
+          ${!isMath ? `
+            <button type="button" class="kc-dict-badge" id="kc-dict-focus" title="查國字">字</button>
+            <div class="kc-search-box">
+              <span class="kc-search-icon">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              </span>
+              <input
+                type="text"
+                id="kc-search-input"
+                class="kc-search-input"
+                placeholder="查國字（例如：愛、年、為）"
+                value="${esc(state.searchQuery)}"
+                autocomplete="off"
+              />
+              <button type="button" id="kc-search-clear" class="kc-search-clear ${state.searchQuery ? "show" : ""}" aria-label="清除搜尋">✕</button>
+            </div>
+          ` : ""}
+          <span class="kc-star-pill" title="國語與數學累計星星">★ ${totalStars} 顆星</span>
           <span class="kc-sem-pill">115上</span>
         </div>
       </header>
@@ -492,6 +553,7 @@
     const tabs = [
       { id: "overview", label: "生字總覽" },
       { id: "stroke", label: "筆順練習" },
+      { id: "dictation", label: "生字練習" },
       { id: "quiz", label: "小測驗" },
       { id: "print", label: "匯出練習卷" },
       { id: "edit", label: "自編生字語詞練習" },
@@ -694,6 +756,7 @@
                 <span class="kc-pill">筆畫 ${info.s} 畫</span>
                 ${state.ttsEnabled ? `<button type="button" class="kc-pill action-btn" data-speak="${esc(info.c)}，${esc(info.w[0] ? info.w[0][0] : "")}">🔊 聽這個字的讀音</button>` : ""}
                 <button type="button" class="kc-pill stroke-jump" data-jump-stroke="${esc(info.c)}">✎ 練筆順</button>
+                <button type="button" class="kc-pill action-btn" data-jump-dictation="${esc(info.c)}">📝 看注音寫寫看</button>
               </div>
 
               ${info.poly && info.poly.length ? `
@@ -1395,6 +1458,173 @@
   }
 
   // ==========================================================================
+  // Tab 2.5: 生字練習（看注音寫國字・無底字聽寫模式）
+  // ==========================================================================
+  let dictCanvas = null;
+
+  function renderDictationWordCue(ch, word) {
+    if (!word) return "";
+    return [...word]
+      .map((c) => (c === ch ? `<span class="kc-dict-blank-box" title="請寫出這個國字">？</span>` : `<span>${esc(c)}</span>`))
+      .join("");
+  }
+
+  function renderDictationTab(selectedLessons) {
+    const entries = getActiveCharEntries(state.dictIncludeRead);
+    if (!entries.length) return `<p>請至少選擇一課開始生字聽寫練習。</p>`;
+    if (state.dictIdx >= entries.length) state.dictIdx = 0;
+
+    const current = entries[state.dictIdx];
+    const info = CHAR_DB[current.char];
+    const wordPair = info.w && info.w[0] ? info.w[0] : null;
+    const sampleWord = wordPair ? wordPair[0] : "";
+    const passedCount = entries.filter((e) => state.dictPassed[e.char]).length;
+    const speakCue = sampleWord ? `${info.c}，${sampleWord}的${info.c}` : info.c;
+
+    return `
+      <div class="kc-stroke-top">
+        <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+          <button type="button" class="kc-mini-btn" id="kc-dict-back">← 返回總覽</button>
+          <span class="kc-lesson-badge">看注音寫國字</span>
+          <label class="kc-check-label">
+            <input type="checkbox" id="kc-dict-chk-read" ${state.dictIncludeRead ? "checked" : ""} />
+            包含認讀字
+          </label>
+          <label class="kc-check-label">
+            <input type="checkbox" id="kc-dict-chk-hint" ${state.dictShowWordHint ? "checked" : ""} />
+            顯示語詞提示（例如：新□）
+          </label>
+        </div>
+        <span class="kc-pill">本次已過關 ${passedCount} / ${entries.length} 字</span>
+      </div>
+
+      <div class="kc-char-strip" role="listbox" aria-label="生字聽寫題號">
+        ${entries.map((entry, idx) => {
+          const eInfo = CHAR_DB[entry.char];
+          const isPassed = !!state.dictPassed[entry.char];
+          return `
+            <button
+              type="button"
+              class="kc-char-tile ${entry.isRead ? "is-read" : ""} ${idx === state.dictIdx ? "active" : ""}"
+              data-dict-idx="${idx}"
+              style="width:auto; min-width:54px; padding:0 10px; font-size:${isPassed ? "22px" : "13px"}; font-family:${isPassed ? "var(--kc-font-kai)" : "var(--kc-font-ui)"}; font-weight:700;"
+              title="第 ${idx + 1} 題（${esc(eInfo.z)}）"
+            >
+              ${isPassed ? esc(entry.char) : `${idx + 1}. ${esc(eInfo.z)}`}
+              ${isPassed ? `<span class="kc-tile-star">★</span>` : ""}
+            </button>
+          `;
+        }).join("")}
+      </div>
+
+      <section class="kc-quiz-card" style="max-width:780px;">
+        <div class="kc-quiz-progress">
+          <span>第 ${state.dictIdx + 1} 題／共 ${entries.length} 題（${esc(current.lesson.title)}）</span>
+          <span>不顯示淡字，靠注音與語詞記憶寫出來！</span>
+        </div>
+
+        <div class="kc-dict-cue-card">
+          <div style="display:flex; align-items:center; gap:12px;">
+            <span style="font-size:13px; color:var(--kc-muted); font-weight:700;">請看注音寫國字：</span>
+            ${renderZhuyin(info.z, "xl")}
+          </div>
+          ${state.dictShowWordHint && sampleWord ? `
+            <div class="kc-dict-word-blank" aria-label="語詞提示">
+              ${renderDictationWordCue(info.c, sampleWord)}
+            </div>
+          ` : ""}
+          <button type="button" class="kc-btn accent" data-speak="${esc(speakCue)}">🔊 唸出讀音與語詞</button>
+        </div>
+
+        ${!state.dictRevealed ? `
+          <div class="kc-hw-wrap">
+            <div class="kc-canvas-shell" style="width:320px;">
+              <canvas id="kc-dict-canvas" width="320" height="320"></canvas>
+            </div>
+            <div style="font-size:12.5px; color:var(--kc-muted);">
+              在空白紅色田字格中用手指、觸控筆或滑鼠寫出國字，寫好後按「對答案」自己比對！
+            </div>
+            <div class="kc-btn-row" style="justify-content:center;">
+              <button type="button" class="kc-btn" id="kc-dict-prev" ${state.dictIdx === 0 ? "disabled" : ""}>‹ 上一題</button>
+              <button type="button" class="kc-btn" id="kc-dict-clear">↺ 擦掉重寫</button>
+              <button type="button" class="kc-btn primary" id="kc-dict-submit">✓ 寫好了，對答案</button>
+              <button type="button" class="kc-btn" id="kc-dict-next" ${state.dictIdx >= entries.length - 1 ? "disabled" : ""}>下一題 ›</button>
+            </div>
+          </div>
+        ` : `
+          <div class="kc-hw-compare">
+            <div style="text-align:center;">
+              <div style="font-size:13px; color:var(--kc-muted); font-weight:700; margin-bottom:8px;">陸小虎寫的字</div>
+              <img src="${state.dictDataUrl}" alt="手寫國字" style="width:168px; height:168px; border:2.5px solid var(--kc-grid); border-radius:12px; background:#fff;" />
+            </div>
+            <div style="font-size:24px; font-weight:800; color:var(--kc-muted);">VS</div>
+            <div style="text-align:center;">
+              <div style="font-size:13px; color:var(--kc-muted); font-weight:700; margin-bottom:8px;">標準楷體正解</div>
+              <div style="display:flex; align-items:center; justify-content:center; gap:10px;">
+                <div class="kc-tian" style="width:136px; height:136px; font-size:94px;">
+                  <span class="kc-tian-char">${esc(info.c)}</span>
+                </div>
+                ${renderZhuyin(info.z, "xl")}
+              </div>
+              <div style="margin-top:8px; font-size:13.5px; color:var(--kc-ink);">
+                部首：<strong>${esc(info.r)}部</strong>・<strong>${info.s} 畫</strong>
+                ${sampleWord ? `・造詞：<strong>${esc(sampleWord)}</strong>` : ""}
+              </div>
+            </div>
+          </div>
+
+          <div class="kc-btn-row" style="justify-content:center; margin-top:18px;">
+            <button type="button" class="kc-btn primary" id="kc-dict-mark-ok">✓ 我寫對了！（+1 顆星，下一題）</button>
+            <button type="button" class="kc-btn" id="kc-dict-retry">↺ 再練一次</button>
+            <button type="button" class="kc-btn accent" data-jump-stroke="${esc(info.c)}">✎ 去筆順練習學這個字</button>
+            ${state.dictIdx < entries.length - 1 ? `<button type="button" class="kc-btn" id="kc-dict-next">跳過，下一題 ›</button>` : ""}
+          </div>
+        `}
+      </section>
+    `;
+  }
+
+  function initDictationCanvas() {
+    dictCanvas = document.getElementById("kc-dict-canvas");
+    if (!dictCanvas) return;
+    const size = 320;
+    const dpr = window.devicePixelRatio || 1;
+    dictCanvas.width = size * dpr;
+    dictCanvas.height = size * dpr;
+    const ctx = dictCanvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+    drawGrid(ctx, size);
+
+    let drawing = false;
+    const getP = (e) => {
+      const r = dictCanvas.getBoundingClientRect();
+      return { x: ((e.clientX - r.left) / r.width) * size, y: ((e.clientY - r.top) / r.height) * size };
+    };
+    dictCanvas.onpointerdown = (e) => {
+      if (e.pointerType === "touch" && e.width > 36 && e.height > 36) return;
+      e.preventDefault();
+      dictCanvas.setPointerCapture(e.pointerId);
+      drawing = true;
+      const p = getP(e);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.strokeStyle = "#3d3131";
+      ctx.lineWidth = 11;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+    };
+    dictCanvas.onpointermove = (e) => {
+      if (!drawing) return;
+      e.preventDefault();
+      const p = getP(e);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+      playBrushTick();
+    };
+    dictCanvas.onpointerup = () => { drawing = false; };
+  }
+
+  // ==========================================================================
   // Tab 3: 小測驗 (部首快速測驗 / 部首手寫題 / 成語知多少 / 注音大挑戰)
   // ==========================================================================
   function shuffle(arr) {
@@ -1687,6 +1917,7 @@
   function renderPrintTab(selectedLessons) {
     const types = [
       { id: "vocab", label: "公版生字語詞練習表" },
+      { id: "dictation", label: "看注音寫國字聽寫卷" },
       { id: "radical", label: "部首測驗表" },
       { id: "stroke", label: "生字筆順練習紙" },
       { id: "poly", label: "多音字練習表" },
@@ -1780,13 +2011,48 @@
             ${cols.map((col) => `
               <div class="kc-ws-col">
                 ${col.chars.map((ch, i) => `
-                  <div class="kc-ws-cell">
-                    <div class="kc-ws-box ${!isAnswer && i > 0 ? "blank-char" : ""}">
+                  <div class="kc-ws-cell ${!isAnswer && i > 0 ? "blank-char" : ""}">
+                    <div class="kc-ws-box">
                       <span>${isAnswer || i === 0 ? esc(ch) : ""}</span>
                     </div>
                     <div class="kc-ws-zy">${col.zys[i] ? renderZhuyin(col.zys[i], "sm") : ""}</div>
                   </div>
                 `).join("")}
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.printType === "dictation") {
+      const cols = entries.slice(0, 16).map((e) => {
+        const info = CHAR_DB[e.char];
+        const word = info.w && info.w[0] ? info.w[0][0] : info.c;
+        const zyList = info.w && info.w[0] ? info.w[0][1].split(/\s+/) : [info.z];
+        return { target: info.c, chars: [...word], zys: zyList };
+      });
+      return `
+        <div class="kc-a4-page">
+          ${headerHtml("看注音寫國字聽寫卷")}
+          <div style="font-size:13px; color:#555; margin-bottom:12px;">
+            說明：請根據黃色格旁邊的注音與上下文語詞，把正確的國字寫在空白田字格中。
+          </div>
+          <div class="kc-rtl-cols">
+            ${cols.map((col) => `
+              <div class="kc-ws-col">
+                ${col.chars.map((ch, i) => {
+                  const isTarget = ch === col.target;
+                  const zy = col.zys[i] || getCharZhuyin(ch);
+                  return `
+                    <div class="kc-ws-cell ${isTarget && !isAnswer ? "blank-char" : ""}">
+                      <div class="kc-ws-box">
+                        <span style="${isTarget && isAnswer ? "color:#d5392f;" : ""}">${!isTarget || isAnswer ? esc(ch) : ""}</span>
+                      </div>
+                      <div class="kc-ws-zy">${zy ? renderZhuyin(zy, "sm") : ""}</div>
+                    </div>
+                  `;
+                }).join("")}
               </div>
             `).join("")}
           </div>
@@ -2134,15 +2400,435 @@
   }
 
   // ==========================================================================
+  // 數學科 (Elementary Math G1–G6: 康軒 / 南一 / 翰林 115上)
+  // ==========================================================================
+  function getMathGradeUnits() {
+    if (typeof MATH_CURRICULUM === "undefined") return [];
+    return (MATH_CURRICULUM[state.mathPub] && MATH_CURRICULUM[state.mathPub][state.mathGrade]) || [];
+  }
+
+  function getSelectedMathUnits() {
+    const all = getMathGradeUnits();
+    const picked = all.filter((u) => state.mathUnits.includes(u.id));
+    return picked.length ? picked : all.slice(0, 1);
+  }
+
+  function generateUnitProblem(units) {
+    const pool = units && units.length ? units : getSelectedMathUnits();
+    const unit = pool[Math.floor(Math.random() * pool.length)];
+    if (!unit || typeof generateMathProblem !== "function") return null;
+    const p = generateMathProblem(unit.topic);
+    return {
+      ...p,
+      unitId: unit.id,
+      unitTag: unit.tag,
+      unitTitle: unit.title,
+      topic: unit.topic
+    };
+  }
+
+  function ensureMathPracticeProblem() {
+    if (!state.mathCurrentQ) {
+      state.mathCurrentQ = generateUnitProblem(getSelectedMathUnits());
+      state.mathAnswered = false;
+      state.mathPicked = null;
+    }
+  }
+
+  function buildMathQuiz() {
+    const units = getSelectedMathUnits();
+    state.mathQuizQs = Array.from({ length: 8 }, () => generateUnitProblem(units)).filter(Boolean);
+    state.mathQuizIdx = 0;
+    state.mathQuizScore = 0;
+    state.mathQuizAnswered = false;
+    state.mathQuizPicked = null;
+  }
+
+  function buildMathWorksheet() {
+    const units = getSelectedMathUnits();
+    state.mathWsQs = Array.from({ length: 10 }, () => generateUnitProblem(units)).filter(Boolean);
+  }
+
+  function renderMathSelectorPanel(units, selectedUnits) {
+    if (!state.mathPanelOpen) {
+      const summary = selectedUnits.map((u) => u.title).join("、");
+      return `
+        <div class="kc-compact-bar kc-no-print">
+          <div class="kc-compact-info">
+            <span class="kc-step-num s1">1</span>
+            <span>數學範圍：${esc(state.mathPub)}・${esc(state.mathGrade)}（${esc(summary)}）</span>
+          </div>
+          <button type="button" class="kc-mini-btn" id="kc-math-toggle-panel">重選版本／單元 ▾</button>
+        </div>
+      `;
+    }
+
+    const pubs = ["南一版", "康軒版", "翰林版"];
+    const grades = ["一年級", "二年級", "三年級", "四年級", "五年級", "六年級"];
+
+    return `
+      <section class="kc-panel kc-no-print" aria-label="數學單元選擇區">
+        <div class="kc-panel-row">
+          <div class="kc-step-label">
+            <span class="kc-step-num s1">1</span>
+            <span>選版本、年級</span>
+          </div>
+          <div class="kc-controls-wrap">
+            <div class="kc-seg" role="group" aria-label="數學版本">
+              ${pubs.map((p) => `<button type="button" data-math-pub="${p}" class="${state.mathPub === p ? "active" : ""}">${p}</button>`).join("")}
+            </div>
+            <div class="kc-seg" role="group" aria-label="數學年級">
+              ${grades.map((g) => `<button type="button" data-math-grade="${g}" class="${state.mathGrade === g ? "active" : ""}">${g}</button>`).join("")}
+            </div>
+          </div>
+        </div>
+
+        <div class="kc-panel-row">
+          <div class="kc-step-label">
+            <span class="kc-step-num s2">2</span>
+            <span>選單元</span>
+          </div>
+          <div class="kc-controls-wrap" style="flex-direction:column; align-items:flex-start;">
+            <div class="kc-lesson-pills">
+              ${units.map((u) => {
+                const isSel = state.mathUnits.includes(u.id);
+                return `<button type="button" class="kc-lesson-btn ${isSel ? "selected" : ""}" data-math-unit="${u.id}">${isSel ? "✓ " : ""}${esc(u.title)}</button>`;
+              }).join("")}
+            </div>
+            <div class="kc-lesson-actions">
+              <button type="button" class="kc-mini-btn" id="kc-math-all">全選</button>
+              <button type="button" class="kc-mini-btn" id="kc-math-clear">清除</button>
+              <button type="button" class="kc-mini-btn primary" id="kc-math-done">完成</button>
+              <span class="kc-lesson-count">已選 ${selectedUnits.length} 個單元</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderMathTabsRow() {
+    const tabs = [
+      { id: "summary", label: "單元重點" },
+      { id: "practice", label: "互動練習（附計算紙）" },
+      { id: "quiz", label: "數學小測驗" },
+      { id: "print", label: "匯出數學卷" }
+    ];
+    return `
+      <nav class="kc-tabs-row kc-no-print" aria-label="數學功能選單">
+        <div class="kc-step-label" style="padding-top:0; min-width:auto;">
+          <span class="kc-step-num s3">3</span>
+          <span>選功能</span>
+        </div>
+        <div class="kc-tabs">
+          ${tabs.map((t) => `<button type="button" class="kc-tab-btn ${state.mathTab === t.id ? "active" : ""}" data-math-tab="${t.id}">${t.label}</button>`).join("")}
+        </div>
+      </nav>
+    `;
+  }
+
+  function renderMathSummaryTab(selectedUnits) {
+    return `
+      <div class="kc-math-summary-grid">
+        ${selectedUnits.map((u) => {
+          const info = (typeof MATH_TOPICS !== "undefined" && MATH_TOPICS[u.topic]) || { summary: [], example: "" };
+          return `
+            <article class="kc-math-card">
+              <span class="kc-lesson-badge">${esc(u.tag)}</span>
+              <h3>${esc(u.title)}</h3>
+              <ul>
+                ${(info.summary || []).map((line) => `<li>${esc(line)}</li>`).join("")}
+              </ul>
+              ${info.example ? `<div class="kc-math-example"><strong>💡 例題示範：</strong>${esc(info.example)}</div>` : ""}
+              <div style="margin-top:14px; display:flex; justify-content:flex-end;">
+                <button type="button" class="kc-mini-btn primary" data-math-jump-unit="${esc(u.id)}">▶ 馬上練習這個單元</button>
+              </div>
+            </article>
+          `;
+        }).join("")}
+      </div>
+    `;
+  }
+
+  function renderMathPracticeTab(selectedUnits) {
+    ensureMathPracticeProblem();
+    const q = state.mathCurrentQ;
+    if (!q) return `<p>請選擇至少一個數學單元。</p>`;
+    const letters = ["A", "B", "C", "D"];
+    const pickedVal = state.mathPicked !== null ? q.choices[state.mathPicked] : null;
+    const isCorrect = state.mathAnswered && String(pickedVal) === String(q.answer);
+
+    return `
+      <div class="kc-math-practice-grid">
+        <section class="kc-math-qbox">
+          <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+            <span class="kc-lesson-badge">${esc(q.unitTag)}・${esc(q.unitTitle)}</span>
+            <button type="button" class="kc-mini-btn" data-speak="${esc(q.prompt)}">🔊 唸題目</button>
+          </div>
+
+          <div class="kc-math-prompt">${esc(q.prompt)}</div>
+
+          ${q.svg ? `<div class="kc-math-svg-box">${q.svg}</div>` : ""}
+
+          <div class="kc-quiz-options">
+            ${q.choices.map((ch, i) => {
+              let cls = "";
+              if (state.mathAnswered) {
+                if (String(ch) === String(q.answer)) cls = "correct";
+                else if (state.mathPicked === i) cls = "wrong";
+              }
+              return `
+                <button type="button" class="kc-opt-btn ${cls}" data-math-pick="${i}" ${state.mathAnswered ? "disabled" : ""}>
+                  <span class="kc-opt-key">${letters[i]}</span>
+                  <span>${esc(ch)}</span>
+                </button>
+              `;
+            }).join("")}
+          </div>
+
+          ${state.mathAnswered ? `
+            <div class="kc-quiz-feedback ${isCorrect ? "ok" : "err"}">
+              <div>${isCorrect ? "✓ 太棒了！答對獲得 ★ 1 顆星！" : `✕ 差一點點！正確答案是「${esc(q.answer)}」。`}</div>
+              <div style="margin-top:6px; font-weight:400;"><strong>解題小幫手：</strong>${esc(q.explain)}</div>
+            </div>
+            <div style="display:flex; justify-content:flex-end; margin-top:14px;">
+              <button type="button" class="kc-btn primary" id="kc-math-next">換下一題（無限出題） ›</button>
+            </div>
+          ` : `
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-top:14px; font-size:13px; color:var(--kc-muted);">
+              <span>可以在右邊的「陸小虎計算紙」寫直式算完再選答案喔！</span>
+              <button type="button" class="kc-mini-btn" id="kc-math-next">換一題 ↻</button>
+            </div>
+          `}
+        </section>
+
+        <aside class="kc-scratch-card">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:15px;">✏️ 陸小虎計算紙</strong>
+            <div style="display:flex; align-items:center; gap:6px;">
+              ${[
+                { c: "#3d3131", label: "深咖啡筆" },
+                { c: "#d5392f", label: "紅筆" },
+                { c: "#2563eb", label: "藍筆" }
+              ].map((pen) => `
+                <button
+                  type="button"
+                  data-scratch-color="${pen.c}"
+                  title="${pen.label}"
+                  style="width:22px; height:22px; border-radius:50%; background:${pen.c}; border:${state.mathScratchColor === pen.c ? "3px solid #eddf4a" : "2px solid #fff"}; box-shadow:0 0 0 1px rgba(0,0,0,0.25); cursor:pointer;"
+                ></button>
+              `).join("")}
+              <button type="button" class="kc-mini-btn" id="kc-math-scratch-clear">↺ 清除</button>
+            </div>
+          </div>
+          <div class="kc-scratch-shell">
+            <canvas id="kc-math-scratch-canvas" width="340" height="340"></canvas>
+          </div>
+          <div style="margin-top:8px; font-size:12px; color:var(--kc-muted); text-align:center;">
+            支援滑鼠、手指與觸控筆手寫直式計算
+          </div>
+        </aside>
+      </div>
+    `;
+  }
+
+  function renderMathQuizTab(selectedUnits) {
+    if (!state.mathQuizQs.length) buildMathQuiz();
+    const total = state.mathQuizQs.length;
+    const finished = state.mathQuizIdx >= total;
+    const letters = ["A", "B", "C", "D"];
+
+    if (finished) {
+      const pct = Math.round((state.mathQuizScore / total) * 100);
+      const cheer = pct === 100 ? "太強了！數學全對滿分過關！" : pct >= 75 ? "表現很棒唷，計算超準確！" : "沒關係，用計算紙慢慢算再挑戰一次！";
+      return `
+        <section class="kc-quiz-card">
+          <div style="text-align:center; padding:18px 0;">
+            <div style="font-size:44px; margin-bottom:6px;">${pct === 100 ? "🏆" : pct >= 75 ? "🌟" : "💪"}</div>
+            <h2 style="margin:0 0 8px; font-size:24px;">數學小測驗完成！答對 ${state.mathQuizScore} / ${total} 題（${pct} 分）</h2>
+            <p style="color:var(--kc-muted); margin:0 0 20px;">${cheer}</p>
+            <button type="button" class="kc-btn primary" id="kc-math-quiz-restart">↺ 再測驗一次（全新 8 題）</button>
+          </div>
+        </section>
+      `;
+    }
+
+    const q = state.mathQuizQs[state.mathQuizIdx];
+    const pickedVal = state.mathQuizPicked !== null ? q.choices[state.mathQuizPicked] : null;
+    const isCorrect = state.mathQuizAnswered && String(pickedVal) === String(q.answer);
+
+    return `
+      <section class="kc-quiz-card">
+        <div class="kc-quiz-progress">
+          <span>第 ${state.mathQuizIdx + 1} 題／共 ${total} 題（${esc(q.unitTitle)}）</span>
+          <span>目前答對 ${state.mathQuizScore} 題</span>
+        </div>
+
+        <div class="kc-math-prompt" style="text-align:center;">${esc(q.prompt)}</div>
+        ${q.svg ? `<div class="kc-math-svg-box">${q.svg}</div>` : ""}
+
+        <div class="kc-quiz-options">
+          ${q.choices.map((ch, i) => {
+            let cls = "";
+            if (state.mathQuizAnswered) {
+              if (String(ch) === String(q.answer)) cls = "correct";
+              else if (state.mathQuizPicked === i) cls = "wrong";
+            }
+            return `
+              <button type="button" class="kc-opt-btn ${cls}" data-math-quiz-pick="${i}" ${state.mathQuizAnswered ? "disabled" : ""}>
+                <span class="kc-opt-key">${letters[i]}</span>
+                <span>${esc(ch)}</span>
+              </button>
+            `;
+          }).join("")}
+        </div>
+
+        ${state.mathQuizAnswered ? `
+          <div class="kc-quiz-feedback ${isCorrect ? "ok" : "err"}">
+            <div>${isCorrect ? "✓ 答對了！" : `✕ 答錯了，正確答案是「${esc(q.answer)}」。`}</div>
+            <div style="margin-top:6px; font-weight:400;"><strong>解題說明：</strong>${esc(q.explain)}</div>
+          </div>
+          <div style="text-align:right; margin-top:14px;">
+            <button type="button" class="kc-btn primary" id="kc-math-quiz-next">${state.mathQuizIdx + 1 >= total ? "查看成績" : "下一題 ›"}</button>
+          </div>
+        ` : ""}
+      </section>
+    `;
+  }
+
+  function renderMathPrintTab(selectedUnits) {
+    if (!state.mathWsQs.length) buildMathWorksheet();
+    const unitNames = selectedUnits.map((u) => u.title).join("、");
+
+    const renderPage = (isAnswer) => `
+      <div class="kc-a4-page">
+        <div class="kc-a4-head">
+          <h3 class="kc-a4-title">${esc(state.mathPub)} ${esc(state.mathGrade)}・數學自主練習卷 ${isAnswer ? "【解答頁】" : ""}</h3>
+          <div class="kc-a4-meta">
+            <span>範圍：${esc(unitNames)}</span>
+            ${isAnswer ? "" : "<span>班級：＿＿＿　姓名：＿＿＿＿＿　日期：＿＿/＿＿</span>"}
+          </div>
+        </div>
+        <div class="kc-math-ws-grid">
+          ${state.mathWsQs.map((q, idx) => `
+            <div class="kc-math-ws-item">
+              <div>
+                <div style="font-weight:700; margin-bottom:6px;">${idx + 1}. ${esc(q.prompt)}</div>
+                ${q.svg ? `<div style="margin:6px 0; transform:scale(0.85); transform-origin:top center;">${q.svg}</div>` : ""}
+              </div>
+              <div style="margin-top:12px; border-top:1px dashed #ddd; padding-top:8px;">
+                ${isAnswer
+                  ? `<div style="color:#d5392f; font-weight:700;">答：${esc(q.answer)}</div><div style="font-size:12.5px; color:#555; margin-top:2px;">${esc(q.explain)}</div>`
+                  : `<div style="text-align:right;">答：（　　　　　）</div>`}
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    `;
+
+    return `
+      <div class="kc-panel kc-no-print" style="margin-top:14px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+          <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+            <button type="button" class="kc-btn accent" id="kc-math-ws-regen">🔄 重新隨機出 10 題</button>
+            <label class="kc-check-label">
+              <input type="checkbox" id="kc-math-ws-ans" ${state.mathWsIncludeAns ? "checked" : ""} />
+              附解答頁（含算式說明）
+            </label>
+            <label class="kc-check-label">
+              <input type="checkbox" id="kc-math-ws-ans-only" ${state.mathWsAnsOnly ? "checked" : ""} />
+              只印解答頁
+            </label>
+          </div>
+          <button type="button" class="kc-btn primary" id="kc-math-ws-print">🖨 列印／存成 PDF</button>
+        </div>
+      </div>
+
+      <div class="kc-sheet-stage" style="margin-top:16px;">
+        ${!state.mathWsAnsOnly ? renderPage(false) : ""}
+        ${(state.mathWsIncludeAns || state.mathWsAnsOnly) ? renderPage(true) : ""}
+      </div>
+    `;
+  }
+
+  function initMathScratchCanvas() {
+    const canvas = document.getElementById("kc-math-scratch-canvas");
+    if (!canvas) return;
+    const size = 340;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = size * dpr;
+    canvas.height = size * dpr;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+
+    if (state.mathScratchDataUrl) {
+      const img = new Image();
+      img.onload = () => ctx.drawImage(img, 0, 0, size, size);
+      img.src = state.mathScratchDataUrl;
+    }
+
+    let drawing = false;
+    const getP = (e) => {
+      const r = canvas.getBoundingClientRect();
+      return { x: ((e.clientX - r.left) / r.width) * size, y: ((e.clientY - r.top) / r.height) * size };
+    };
+    canvas.onpointerdown = (e) => {
+      if (e.pointerType === "touch" && e.width > 36 && e.height > 36) return;
+      e.preventDefault();
+      canvas.setPointerCapture(e.pointerId);
+      drawing = true;
+      const p = getP(e);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.strokeStyle = state.mathScratchColor || "#3d3131";
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+    };
+    canvas.onpointermove = (e) => {
+      if (!drawing) return;
+      e.preventDefault();
+      const p = getP(e);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    };
+    canvas.onpointerup = () => {
+      if (!drawing) return;
+      drawing = false;
+      try { state.mathScratchDataUrl = canvas.toDataURL("image/png"); } catch (_) {}
+    };
+  }
+
+  // ==========================================================================
   // Event Binding
   // ==========================================================================
   function bindEvents() {
+    // Subject Switcher (國語 / 數學)
+    document.querySelectorAll("[data-subject]").forEach((btn) => {
+      btn.onclick = () => {
+        stopStrokeAnim();
+        state.subject = btn.dataset.subject;
+        state.searchQuery = "";
+        if (state.subject === "math" && state.mathTab === "practice" && !state.mathCurrentQ) {
+          ensureMathPracticeProblem();
+        }
+        savePersisted();
+        render();
+      };
+    });
+
     // Brand Home
     const brand = document.getElementById("kc-brand-home");
     if (brand) {
       brand.onclick = () => {
-        state.tab = "overview";
-        state.searchQuery = "";
+        stopStrokeAnim();
+        if (state.subject === "math") {
+          state.mathTab = "practice";
+        } else {
+          state.tab = "overview";
+          state.searchQuery = "";
+        }
         savePersisted();
         render();
       };
@@ -2207,7 +2893,7 @@
       };
     });
 
-    // Publisher / Grade / Lessons
+    // Publisher / Grade / Lessons (Mandarin)
     document.querySelectorAll("[data-pub]").forEach((btn) => {
       btn.onclick = () => {
         state.pub = btn.dataset.pub;
@@ -2216,6 +2902,8 @@
         state.activeCharIdx = 0;
         state.strokeCustomChars = null;
         state.strokeCharIdx = 0;
+        state.dictIdx = 0;
+        state.dictRevealed = false;
         state.quizQuestions = [];
         savePersisted();
         render();
@@ -2230,6 +2918,8 @@
         state.activeCharIdx = 0;
         state.strokeCustomChars = null;
         state.strokeCharIdx = 0;
+        state.dictIdx = 0;
+        state.dictRevealed = false;
         state.quizQuestions = [];
         savePersisted();
         render();
@@ -2249,6 +2939,8 @@
         state.activeCharIdx = 0;
         state.strokeCustomChars = null;
         state.strokeCharIdx = 0;
+        state.dictIdx = 0;
+        state.dictRevealed = false;
         state.quizQuestions = [];
         savePersisted();
         render();
@@ -2260,6 +2952,8 @@
       btnAll.onclick = () => {
         state.selectedLessons = getGradeLessons().map((l) => l.id);
         state.activeCharIdx = 0;
+        state.dictIdx = 0;
+        state.dictRevealed = false;
         state.quizQuestions = [];
         savePersisted();
         render();
@@ -2271,6 +2965,8 @@
         const first = getGradeLessons()[0];
         state.selectedLessons = first ? [first.id] : [];
         state.activeCharIdx = 0;
+        state.dictIdx = 0;
+        state.dictRevealed = false;
         state.quizQuestions = [];
         savePersisted();
         render();
@@ -2282,12 +2978,13 @@
     const btnTogglePanel = document.getElementById("kc-toggle-panel");
     if (btnTogglePanel) btnTogglePanel.onclick = () => { state.panelOpen = true; render(); };
 
-    // Tabs
+    // Tabs (Mandarin)
     document.querySelectorAll("[data-tab]").forEach((btn) => {
       btn.onclick = () => {
         stopStrokeAnim();
         state.tab = btn.dataset.tab;
         if (state.tab === "quiz") buildQuizQuestions();
+        if (state.tab === "dictation") { state.dictRevealed = false; }
         savePersisted();
         render();
       };
@@ -2704,6 +3401,280 @@
         render();
       };
     }
+
+    // Dictation Tab (生字練習・看注音寫國字) controls
+    document.querySelectorAll("[data-jump-dictation]").forEach((btn) => {
+      btn.onclick = () => {
+        const target = btn.dataset.jumpDictation;
+        const entries = getActiveCharEntries(true);
+        const found = entries.findIndex((e) => e.char === target);
+        if (found >= 0 && entries[found].isRead) state.dictIncludeRead = true;
+        const list = getActiveCharEntries(state.dictIncludeRead);
+        const idx = list.findIndex((e) => e.char === target);
+        state.tab = "dictation";
+        state.dictIdx = idx >= 0 ? idx : 0;
+        state.dictRevealed = false;
+        savePersisted();
+        render();
+      };
+    });
+    const dictBack = document.getElementById("kc-dict-back");
+    if (dictBack) dictBack.onclick = () => { state.tab = "overview"; render(); };
+    const dictChkRead = document.getElementById("kc-dict-chk-read");
+    if (dictChkRead) {
+      dictChkRead.onchange = (e) => {
+        state.dictIncludeRead = e.target.checked;
+        state.dictIdx = 0;
+        state.dictRevealed = false;
+        render();
+      };
+    }
+    const dictChkHint = document.getElementById("kc-dict-chk-hint");
+    if (dictChkHint) {
+      dictChkHint.onchange = (e) => {
+        state.dictShowWordHint = e.target.checked;
+        render();
+      };
+    }
+    document.querySelectorAll("[data-dict-idx]").forEach((btn) => {
+      btn.onclick = () => {
+        state.dictIdx = Number(btn.dataset.dictIdx);
+        state.dictRevealed = false;
+        render();
+      };
+    });
+    const dictPrev = document.getElementById("kc-dict-prev");
+    if (dictPrev) {
+      dictPrev.onclick = () => {
+        if (state.dictIdx > 0) {
+          state.dictIdx--;
+          state.dictRevealed = false;
+          render();
+        }
+      };
+    }
+    const dictNext = document.getElementById("kc-dict-next");
+    if (dictNext) {
+      dictNext.onclick = () => {
+        const list = getActiveCharEntries(state.dictIncludeRead);
+        if (state.dictIdx < list.length - 1) {
+          state.dictIdx++;
+          state.dictRevealed = false;
+          render();
+        }
+      };
+    }
+    const dictClear = document.getElementById("kc-dict-clear");
+    if (dictClear) dictClear.onclick = () => initDictationCanvas();
+    const dictSubmit = document.getElementById("kc-dict-submit");
+    if (dictSubmit) {
+      dictSubmit.onclick = () => {
+        const c = document.getElementById("kc-dict-canvas");
+        state.dictDataUrl = c ? c.toDataURL("image/png") : "";
+        state.dictRevealed = true;
+        render();
+      };
+    }
+    const dictRetry = document.getElementById("kc-dict-retry");
+    if (dictRetry) dictRetry.onclick = () => { state.dictRevealed = false; render(); };
+    const dictOk = document.getElementById("kc-dict-mark-ok");
+    if (dictOk) {
+      dictOk.onclick = () => {
+        const list = getActiveCharEntries(state.dictIncludeRead);
+        const cur = list[state.dictIdx];
+        if (cur) {
+          state.dictPassed[cur.char] = true;
+          state.strokeStars[cur.char] = Math.min(3, (state.strokeStars[cur.char] || 0) + 1);
+          savePersisted();
+        }
+        playChime("win");
+        if (state.dictIdx < list.length - 1) {
+          state.dictIdx++;
+        }
+        state.dictRevealed = false;
+        render();
+      };
+    }
+
+    // Math Subject Controls
+    document.querySelectorAll("[data-math-pub]").forEach((btn) => {
+      btn.onclick = () => {
+        state.mathPub = btn.dataset.mathPub;
+        const first = getMathGradeUnits()[0];
+        state.mathUnits = first ? [first.id] : [];
+        state.mathCurrentQ = null;
+        state.mathQuizQs = [];
+        state.mathWsQs = [];
+        savePersisted();
+        render();
+      };
+    });
+    document.querySelectorAll("[data-math-grade]").forEach((btn) => {
+      btn.onclick = () => {
+        state.mathGrade = btn.dataset.mathGrade;
+        const first = getMathGradeUnits()[0];
+        state.mathUnits = first ? [first.id] : [];
+        state.mathCurrentQ = null;
+        state.mathQuizQs = [];
+        state.mathWsQs = [];
+        savePersisted();
+        render();
+      };
+    });
+    document.querySelectorAll("[data-math-unit]").forEach((btn) => {
+      btn.onclick = () => {
+        const uid = btn.dataset.mathUnit;
+        if (state.mathUnits.includes(uid)) {
+          if (state.mathUnits.length > 1) {
+            state.mathUnits = state.mathUnits.filter((x) => x !== uid);
+          }
+        } else {
+          state.mathUnits = [...state.mathUnits, uid];
+        }
+        state.mathCurrentQ = null;
+        state.mathQuizQs = [];
+        state.mathWsQs = [];
+        savePersisted();
+        render();
+      };
+    });
+    const mAll = document.getElementById("kc-math-all");
+    if (mAll) {
+      mAll.onclick = () => {
+        state.mathUnits = getMathGradeUnits().map((u) => u.id);
+        state.mathCurrentQ = null;
+        state.mathQuizQs = [];
+        state.mathWsQs = [];
+        savePersisted();
+        render();
+      };
+    }
+    const mClear = document.getElementById("kc-math-clear");
+    if (mClear) {
+      mClear.onclick = () => {
+        const first = getMathGradeUnits()[0];
+        state.mathUnits = first ? [first.id] : [];
+        state.mathCurrentQ = null;
+        state.mathQuizQs = [];
+        state.mathWsQs = [];
+        savePersisted();
+        render();
+      };
+    }
+    const mDone = document.getElementById("kc-math-done");
+    if (mDone) mDone.onclick = () => { state.mathPanelOpen = false; render(); };
+    const mToggle = document.getElementById("kc-math-toggle-panel");
+    if (mToggle) mToggle.onclick = () => { state.mathPanelOpen = true; render(); };
+
+    document.querySelectorAll("[data-math-tab]").forEach((btn) => {
+      btn.onclick = () => {
+        state.mathTab = btn.dataset.mathTab;
+        if (state.mathTab === "practice" && !state.mathCurrentQ) ensureMathPracticeProblem();
+        if (state.mathTab === "quiz" && !state.mathQuizQs.length) buildMathQuiz();
+        if (state.mathTab === "print" && !state.mathWsQs.length) buildMathWorksheet();
+        savePersisted();
+        render();
+      };
+    });
+
+    document.querySelectorAll("[data-math-jump-unit]").forEach((btn) => {
+      btn.onclick = () => {
+        state.mathUnits = [btn.dataset.mathJumpUnit];
+        state.mathTab = "practice";
+        state.mathCurrentQ = null;
+        ensureMathPracticeProblem();
+        savePersisted();
+        render();
+      };
+    });
+
+    document.querySelectorAll("[data-math-pick]").forEach((btn) => {
+      btn.onclick = () => {
+        const idx = Number(btn.dataset.mathPick);
+        const q = state.mathCurrentQ;
+        if (!q || state.mathAnswered) return;
+        state.mathAnswered = true;
+        state.mathPicked = idx;
+        if (String(q.choices[idx]) === String(q.answer)) {
+          state.mathStars = (state.mathStars || 0) + 1;
+          savePersisted();
+          playChime("win");
+        } else {
+          playChime("err");
+        }
+        render();
+      };
+    });
+    const mNext = document.getElementById("kc-math-next");
+    if (mNext) {
+      mNext.onclick = () => {
+        state.mathCurrentQ = generateUnitProblem(getSelectedMathUnits());
+        state.mathAnswered = false;
+        state.mathPicked = null;
+        state.mathScratchDataUrl = "";
+        render();
+      };
+    }
+
+    document.querySelectorAll("[data-scratch-color]").forEach((btn) => {
+      btn.onclick = () => {
+        state.mathScratchColor = btn.dataset.scratchColor;
+        document.querySelectorAll("[data-scratch-color]").forEach((b) => {
+          b.style.border = b.dataset.scratchColor === state.mathScratchColor ? "3px solid #eddf4a" : "2px solid #fff";
+        });
+      };
+    });
+    const mScratchClear = document.getElementById("kc-math-scratch-clear");
+    if (mScratchClear) {
+      mScratchClear.onclick = () => {
+        state.mathScratchDataUrl = "";
+        initMathScratchCanvas();
+      };
+    }
+
+    document.querySelectorAll("[data-math-quiz-pick]").forEach((btn) => {
+      btn.onclick = () => {
+        const idx = Number(btn.dataset.mathQuizPick);
+        const q = state.mathQuizQs[state.mathQuizIdx];
+        if (!q || state.mathQuizAnswered) return;
+        state.mathQuizAnswered = true;
+        state.mathQuizPicked = idx;
+        if (String(q.choices[idx]) === String(q.answer)) {
+          state.mathQuizScore++;
+          playChime("ok");
+        } else {
+          playChime("err");
+        }
+        render();
+      };
+    });
+    const mqNext = document.getElementById("kc-math-quiz-next");
+    if (mqNext) {
+      mqNext.onclick = () => {
+        state.mathQuizIdx++;
+        state.mathQuizAnswered = false;
+        state.mathQuizPicked = null;
+        if (state.mathQuizIdx >= state.mathQuizQs.length) {
+          const pct = state.mathQuizScore / state.mathQuizQs.length;
+          const reward = pct === 1 ? 3 : pct >= 0.75 ? 2 : 1;
+          state.mathStars = (state.mathStars || 0) + reward;
+          savePersisted();
+          playChime("win");
+        }
+        render();
+      };
+    }
+    const mqRestart = document.getElementById("kc-math-quiz-restart");
+    if (mqRestart) mqRestart.onclick = () => { buildMathQuiz(); render(); };
+
+    const mWsRegen = document.getElementById("kc-math-ws-regen");
+    if (mWsRegen) mWsRegen.onclick = () => { buildMathWorksheet(); render(); };
+    const mWsAns = document.getElementById("kc-math-ws-ans");
+    if (mWsAns) mWsAns.onchange = (e) => { state.mathWsIncludeAns = e.target.checked; render(); };
+    const mWsAnsOnly = document.getElementById("kc-math-ws-ans-only");
+    if (mWsAnsOnly) mWsAnsOnly.onchange = (e) => { state.mathWsAnsOnly = e.target.checked; render(); };
+    const mWsPrint = document.getElementById("kc-math-ws-print");
+    if (mWsPrint) mWsPrint.onclick = () => window.print();
   }
 
   // Boot
