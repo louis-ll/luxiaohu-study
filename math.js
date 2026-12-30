@@ -561,10 +561,20 @@ function generateMathProblem(topic) {
       };
     }
     case "div_rem": {
-      const d = randInt(4, 9), q = randInt(5, 12), r = randInt(1, d - 1);
+      // 三年級：商只出一位數（2～9），不出現商 ≥ 10 的題目
+      const d = randInt(3, 9), q = randInt(2, 9), r = randInt(1, d - 1);
       const n = d * q + r;
       const ans = `${q}…${r}`;
-      const choices = [...new Set([ans, `${q}…${(r % (d - 1)) + 1}`, `${q - 1}…${r}`, `${q + 1}…${r}`])].sort(() => Math.random() - 0.5);
+      const set = new Set([ans]);
+      const qAlt = q < 9 ? q + 1 : q - 1;
+      const qAlt2 = q > 2 ? q - 1 : q + 1;
+      const rAlt = (r % (d - 1)) + 1;
+      const cands = [`${q}…${rAlt}`, `${qAlt}…${r}`, `${qAlt2}…${r}`, `${q}…${Math.min(9, r + 1)}`, `${qAlt}…${rAlt}`, `${qAlt2}…${rAlt}`];
+      for (const c of cands) {
+        if (set.size >= 4) break;
+        set.add(c);
+      }
+      const choices = [...set].sort(() => Math.random() - 0.5);
       return {
         prompt: `把 ${n} 顆橘子每 ${d} 顆裝成一袋，最多裝幾袋、剩幾顆？（商…餘數）`,
         answer: ans,

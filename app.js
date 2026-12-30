@@ -30,9 +30,17 @@
     mathUnits: ["mk3-1"],
     mathTab: "practice", // 'summary' | 'practice' | 'quiz' | 'print'
     mathStars: 0,
+    mathQuizCount: 10,
+    mathWsCount: 10,
     savedWorksheets: [],
     savedSentences: []
   };
+
+  const MATH_COUNT_OPTIONS = [10, 15, 20, 25, 30];
+  function clampMathCount(n) {
+    const v = Math.round(Number(n) || 10);
+    return Math.min(30, Math.max(10, v));
+  }
 
   function loadPersisted() {
     try {
@@ -46,6 +54,8 @@
         strokeMistakes: parsed.strokeMistakes || {},
         mathUnits: parsed.mathUnits || defaultPersisted.mathUnits,
         mathStars: Number(parsed.mathStars || 0),
+        mathQuizCount: clampMathCount(parsed.mathQuizCount),
+        mathWsCount: clampMathCount(parsed.mathWsCount),
         savedWorksheets: parsed.savedWorksheets || [],
         savedSentences: parsed.savedSentences || []
       };
@@ -78,6 +88,8 @@
         mathUnits: state.mathUnits,
         mathTab: state.mathTab,
         mathStars: state.mathStars,
+        mathQuizCount: state.mathQuizCount,
+        mathWsCount: state.mathWsCount,
         savedWorksheets: state.savedWorksheets,
         savedSentences: state.savedSentences
       }));
@@ -171,6 +183,16 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  // 數學文字：把「a/b」顯示成直式分數（分子在上、分母在下）
+  function mathText(str) {
+    return esc(str).replace(/(\d+)\/(\d+)/g, (_, n, d) =>
+      `<span class="kc-frac" role="math" aria-label="${d}分之${n}"><span class="kc-frac-num">${n}</span><span class="kc-frac-den">${d}</span></span>`);
+  }
+  // 朗讀用：把「a/b」唸成「b分之a」
+  function mathSpeech(str) {
+    return String(str ?? "").replace(/(\d+)\/(\d+)/g, (_, n, d) => `${d}分之${n}`);
   }
 
   function renderZhuyin(zy, size = "md") {
@@ -2437,7 +2459,7 @@
 
   function buildMathQuiz() {
     const units = getSelectedMathUnits();
-    state.mathQuizQs = Array.from({ length: 8 }, () => generateUnitProblem(units)).filter(Boolean);
+    state.mathQuizQs = Array.from({ length: clampMathCount(state.mathQuizCount) }, () => generateUnitProblem(units)).filter(Boolean);
     state.mathQuizIdx = 0;
     state.mathQuizScore = 0;
     state.mathQuizAnswered = false;
@@ -2446,7 +2468,7 @@
 
   function buildMathWorksheet() {
     const units = getSelectedMathUnits();
-    state.mathWsQs = Array.from({ length: 10 }, () => generateUnitProblem(units)).filter(Boolean);
+    state.mathWsQs = Array.from({ length: clampMathCount(state.mathWsCount) }, () => generateUnitProblem(units)).filter(Boolean);
   }
 
   function renderMathSelectorPanel(units, selectedUnits) {
@@ -2527,6 +2549,18 @@
     `;
   }
 
+  function renderMathCountPicker(kind) {
+    const cur = clampMathCount(kind === "quiz" ? state.mathQuizCount : state.mathWsCount);
+    return `
+      <div class="kc-count-picker" role="group" aria-label="題數">
+        <span class="kc-count-label">題數</span>
+        <div class="kc-seg">
+          ${MATH_COUNT_OPTIONS.map((n) => `<button type="button" data-math-count-${kind}="${n}" class="${cur === n ? "active" : ""}">${n} 題</button>`).join("")}
+        </div>
+      </div>
+    `;
+  }
+
   function renderMathSummaryTab(selectedUnits) {
     return `
       <div class="kc-math-summary-grid">
@@ -2537,9 +2571,9 @@
               <span class="kc-lesson-badge">${esc(u.tag)}</span>
               <h3>${esc(u.title)}</h3>
               <ul>
-                ${(info.summary || []).map((line) => `<li>${esc(line)}</li>`).join("")}
+                ${(info.summary || []).map((line) => `<li>${mathText(line)}</li>`).join("")}
               </ul>
-              ${info.example ? `<div class="kc-math-example"><strong>💡 例題示範：</strong>${esc(info.example)}</div>` : ""}
+              ${info.example ? `<div class="kc-math-example"><strong>💡 例題示範：</strong>${mathText(info.example)}</div>` : ""}
               <div style="margin-top:14px; display:flex; justify-content:flex-end;">
                 <button type="button" class="kc-mini-btn primary" data-math-jump-unit="${esc(u.id)}">▶ 馬上練習這個單元</button>
               </div>
@@ -2563,10 +2597,10 @@
         <section class="kc-math-qbox">
           <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
             <span class="kc-lesson-badge">${esc(q.unitTag)}・${esc(q.unitTitle)}</span>
-            <button type="button" class="kc-mini-btn" data-speak="${esc(q.prompt)}">🔊 唸題目</button>
+            <button type="button" class="kc-mini-btn" data-speak="${esc(mathSpeech(q.prompt))}">🔊 唸題目</button>
           </div>
 
-          <div class="kc-math-prompt">${esc(q.prompt)}</div>
+          <div class="kc-math-prompt">${mathText(q.prompt)}</div>
 
           ${q.svg ? `<div class="kc-math-svg-box">${q.svg}</div>` : ""}
 
@@ -2580,7 +2614,7 @@
               return `
                 <button type="button" class="kc-opt-btn ${cls}" data-math-pick="${i}" ${state.mathAnswered ? "disabled" : ""}>
                   <span class="kc-opt-key">${letters[i]}</span>
-                  <span>${esc(ch)}</span>
+                  <span>${mathText(ch)}</span>
                 </button>
               `;
             }).join("")}
@@ -2588,8 +2622,8 @@
 
           ${state.mathAnswered ? `
             <div class="kc-quiz-feedback ${isCorrect ? "ok" : "err"}">
-              <div>${isCorrect ? "✓ 太棒了！答對獲得 ★ 1 顆星！" : `✕ 差一點點！正確答案是「${esc(q.answer)}」。`}</div>
-              <div style="margin-top:6px; font-weight:400;"><strong>解題小幫手：</strong>${esc(q.explain)}</div>
+              <div>${isCorrect ? "✓ 太棒了！答對獲得 ★ 1 顆星！" : `✕ 差一點點！正確答案是「${mathText(q.answer)}」。`}</div>
+              <div style="margin-top:6px; font-weight:400;"><strong>解題小幫手：</strong>${mathText(q.explain)}</div>
             </div>
             <div style="display:flex; justify-content:flex-end; margin-top:14px;">
               <button type="button" class="kc-btn primary" id="kc-math-next">換下一題（無限出題） ›</button>
@@ -2637,17 +2671,23 @@
     const total = state.mathQuizQs.length;
     const finished = state.mathQuizIdx >= total;
     const letters = ["A", "B", "C", "D"];
+    const pickerBar = `
+      <div class="kc-panel kc-no-print kc-count-bar">
+        ${renderMathCountPicker("quiz")}
+        <span class="kc-count-hint">切換題數會重新出一份新的小測驗</span>
+      </div>
+    `;
 
     if (finished) {
       const pct = Math.round((state.mathQuizScore / total) * 100);
       const cheer = pct === 100 ? "太強了！數學全對滿分過關！" : pct >= 75 ? "表現很棒唷，計算超準確！" : "沒關係，用計算紙慢慢算再挑戰一次！";
-      return `
+      return pickerBar + `
         <section class="kc-quiz-card">
           <div style="text-align:center; padding:18px 0;">
             <div style="font-size:44px; margin-bottom:6px;">${pct === 100 ? "🏆" : pct >= 75 ? "🌟" : "💪"}</div>
             <h2 style="margin:0 0 8px; font-size:24px;">數學小測驗完成！答對 ${state.mathQuizScore} / ${total} 題（${pct} 分）</h2>
             <p style="color:var(--kc-muted); margin:0 0 20px;">${cheer}</p>
-            <button type="button" class="kc-btn primary" id="kc-math-quiz-restart">↺ 再測驗一次（全新 8 題）</button>
+            <button type="button" class="kc-btn primary" id="kc-math-quiz-restart">↺ 再測驗一次（全新 ${total} 題）</button>
           </div>
         </section>
       `;
@@ -2657,14 +2697,14 @@
     const pickedVal = state.mathQuizPicked !== null ? q.choices[state.mathQuizPicked] : null;
     const isCorrect = state.mathQuizAnswered && String(pickedVal) === String(q.answer);
 
-    return `
+    return pickerBar + `
       <section class="kc-quiz-card">
         <div class="kc-quiz-progress">
           <span>第 ${state.mathQuizIdx + 1} 題／共 ${total} 題（${esc(q.unitTitle)}）</span>
           <span>目前答對 ${state.mathQuizScore} 題</span>
         </div>
 
-        <div class="kc-math-prompt" style="text-align:center;">${esc(q.prompt)}</div>
+        <div class="kc-math-prompt" style="text-align:center;">${mathText(q.prompt)}</div>
         ${q.svg ? `<div class="kc-math-svg-box">${q.svg}</div>` : ""}
 
         <div class="kc-quiz-options">
@@ -2677,7 +2717,7 @@
             return `
               <button type="button" class="kc-opt-btn ${cls}" data-math-quiz-pick="${i}" ${state.mathQuizAnswered ? "disabled" : ""}>
                 <span class="kc-opt-key">${letters[i]}</span>
-                <span>${esc(ch)}</span>
+                <span>${mathText(ch)}</span>
               </button>
             `;
           }).join("")}
@@ -2685,8 +2725,8 @@
 
         ${state.mathQuizAnswered ? `
           <div class="kc-quiz-feedback ${isCorrect ? "ok" : "err"}">
-            <div>${isCorrect ? "✓ 答對了！" : `✕ 答錯了，正確答案是「${esc(q.answer)}」。`}</div>
-            <div style="margin-top:6px; font-weight:400;"><strong>解題說明：</strong>${esc(q.explain)}</div>
+            <div>${isCorrect ? "✓ 答對了！" : `✕ 答錯了，正確答案是「${mathText(q.answer)}」。`}</div>
+            <div style="margin-top:6px; font-weight:400;"><strong>解題說明：</strong>${mathText(q.explain)}</div>
           </div>
           <div style="text-align:right; margin-top:14px;">
             <button type="button" class="kc-btn primary" id="kc-math-quiz-next">${state.mathQuizIdx + 1 >= total ? "查看成績" : "下一題 ›"}</button>
@@ -2713,12 +2753,12 @@
           ${state.mathWsQs.map((q, idx) => `
             <div class="kc-math-ws-item">
               <div>
-                <div style="font-weight:700; margin-bottom:6px;">${idx + 1}. ${esc(q.prompt)}</div>
+                <div style="font-weight:700; margin-bottom:6px;">${idx + 1}. ${mathText(q.prompt)}</div>
                 ${q.svg ? `<div style="margin:6px 0; transform:scale(0.85); transform-origin:top center;">${q.svg}</div>` : ""}
               </div>
               <div style="margin-top:12px; border-top:1px dashed #ddd; padding-top:8px;">
                 ${isAnswer
-                  ? `<div style="color:#d5392f; font-weight:700;">答：${esc(q.answer)}</div><div style="font-size:12.5px; color:#555; margin-top:2px;">${esc(q.explain)}</div>`
+                  ? `<div style="color:#d5392f; font-weight:700;">答：${mathText(q.answer)}</div><div style="font-size:12.5px; color:#555; margin-top:2px;">${mathText(q.explain)}</div>`
                   : `<div style="text-align:right;">答：（　　　　　）</div>`}
               </div>
             </div>
@@ -2731,7 +2771,8 @@
       <div class="kc-panel kc-no-print" style="margin-top:14px;">
         <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
           <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
-            <button type="button" class="kc-btn accent" id="kc-math-ws-regen">🔄 重新隨機出 10 題</button>
+            <button type="button" class="kc-btn accent" id="kc-math-ws-regen">🔄 重新隨機出 ${clampMathCount(state.mathWsCount)} 題</button>
+            ${renderMathCountPicker("ws")}
             <label class="kc-check-label">
               <input type="checkbox" id="kc-math-ws-ans" ${state.mathWsIncludeAns ? "checked" : ""} />
               附解答頁（含算式說明）
@@ -3666,6 +3707,23 @@
     }
     const mqRestart = document.getElementById("kc-math-quiz-restart");
     if (mqRestart) mqRestart.onclick = () => { buildMathQuiz(); render(); };
+
+    document.querySelectorAll("[data-math-count-quiz]").forEach((btn) => {
+      btn.onclick = () => {
+        state.mathQuizCount = clampMathCount(btn.dataset.mathCountQuiz);
+        savePersisted();
+        buildMathQuiz();
+        render();
+      };
+    });
+    document.querySelectorAll("[data-math-count-ws]").forEach((btn) => {
+      btn.onclick = () => {
+        state.mathWsCount = clampMathCount(btn.dataset.mathCountWs);
+        savePersisted();
+        buildMathWorksheet();
+        render();
+      };
+    });
 
     const mWsRegen = document.getElementById("kc-math-ws-regen");
     if (mWsRegen) mWsRegen.onclick = () => { buildMathWorksheet(); render(); };

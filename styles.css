@@ -1703,3 +1703,50 @@
     page-break-after: always;
   }
 }
+
+/* ===== 直式分數（分子在上、分母在下） ===== */
+.kc-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  line-height: 1.05;
+  margin: 0 0.15em;
+  font-size: 0.92em;
+  font-variant-numeric: tabular-nums;
+}
+.kc-frac-num {
+  padding: 0 0.2em 0.06em;
+  border-bottom: 0.09em solid currentColor;
+}
+.kc-frac-den {
+  padding: 0.06em 0.2em 0;
+}
+.kc-opt-btn .kc-frac { font-size: 1em; }
+
+/* ===== 題數選擇 ===== */
+.kc-count-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.kc-count-label {
+  font-weight: 700;
+  font-size: 14px;
+}
+.kc-count-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.kc-count-hint {
+  font-size: 12.5px;
+  color: var(--kc-muted);
+}
+@media print {
+  .kc-math-ws-item { break-inside: avoid; page-break-inside: avoid; }
+}
