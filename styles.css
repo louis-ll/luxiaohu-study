@@ -1750,3 +1750,32 @@
 @media print {
   .kc-math-ws-item { break-inside: avoid; page-break-inside: avoid; }
 }
+
+/* ===== 帶分數與國語多題型樣式 ===== */
+.kc-mixed {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 0.14em;
+}
+.kc-mixed-whole {
+  font-size: 1.08em;
+  font-weight: 700;
+  margin-right: 0.04em;
+}
+.kc-quiz-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fdeee4;
+  color: #b4432a;
+  font-size: 12px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+.kc-highlight-char {
+  color: #d5392f;
+  text-decoration: underline;
+  text-underline-offset: 5px;
+}

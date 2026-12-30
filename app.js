@@ -30,6 +30,7 @@
     mathUnits: ["mk3-1"],
     mathTab: "practice", // 'summary' | 'practice' | 'quiz' | 'print'
     mathStars: 0,
+    quizCount: 10,
     mathQuizCount: 10,
     mathWsCount: 10,
     savedWorksheets: [],
@@ -54,6 +55,7 @@
         strokeMistakes: parsed.strokeMistakes || {},
         mathUnits: parsed.mathUnits || defaultPersisted.mathUnits,
         mathStars: Number(parsed.mathStars || 0),
+        quizCount: clampMathCount(parsed.quizCount),
         mathQuizCount: clampMathCount(parsed.mathQuizCount),
         mathWsCount: clampMathCount(parsed.mathWsCount),
         savedWorksheets: parsed.savedWorksheets || [],
@@ -88,6 +90,7 @@
         mathUnits: state.mathUnits,
         mathTab: state.mathTab,
         mathStars: state.mathStars,
+        quizCount: state.quizCount,
         mathQuizCount: state.mathQuizCount,
         mathWsCount: state.mathWsCount,
         savedWorksheets: state.savedWorksheets,
@@ -185,10 +188,13 @@
       .replace(/"/g, "&quot;");
   }
 
-  // 數學文字：把「a/b」顯示成直式分數（分子在上、分母在下）
+  // 數學文字：把「w又a/b」與「a/b」顯示成直式分數（分子在上、分母在下）
   function mathText(str) {
-    return esc(str).replace(/(\d+)\/(\d+)/g, (_, n, d) =>
-      `<span class="kc-frac" role="math" aria-label="${d}分之${n}"><span class="kc-frac-num">${n}</span><span class="kc-frac-den">${d}</span></span>`);
+    return esc(str)
+      .replace(/(\d+)又(\d+)\/(\d+)/g, (_, w, n, d) =>
+        `<span class="kc-mixed" role="math" aria-label="${w}又${d}分之${n}"><span class="kc-mixed-whole">${w}</span><span class="kc-frac"><span class="kc-frac-num">${n}</span><span class="kc-frac-den">${d}</span></span></span>`)
+      .replace(/(\d+)\/(\d+)/g, (_, n, d) =>
+        `<span class="kc-frac" role="math" aria-label="${d}分之${n}"><span class="kc-frac-num">${n}</span><span class="kc-frac-den">${d}</span></span>`);
   }
   // 朗讀用：把「a/b」唸成「b分之a」
   function mathSpeech(str) {
@@ -1658,49 +1664,216 @@
     return a;
   }
 
+  function getMandarinQuizPool(targetCount, filterFn) {
+    const ok = (info) => info && (!filterFn || filterFn(info));
+    const seen = new Set();
+    const out = [];
+    const pushInfo = (info) => {
+      if (ok(info) && !seen.has(info.c)) {
+        seen.add(info.c);
+        out.push(info);
+      }
+    };
+    // 優先：已選課次
+    shuffle(getActiveCharEntries(true)).forEach((e) => pushInfo(CHAR_DB[e.char]));
+    // 其次：同版本同年級其他課次
+    if (out.length < targetCount) {
+      const gradeChars = [];
+      getGradeLessons().forEach((l) => {
+        (l.chars || []).forEach((ch) => gradeChars.push(CHAR_DB[ch]));
+        (l.read || []).forEach((ch) => gradeChars.push(CHAR_DB[ch]));
+      });
+      shuffle(gradeChars).forEach(pushInfo);
+    }
+    // 最後：全字庫補足
+    if (out.length < targetCount) {
+      shuffle(Object.values(CHAR_DB)).forEach(pushInfo);
+    }
+    return out.slice(0, targetCount);
+  }
+
+  function makeMandarinQuestion(kind, info, allZy, allRadicals, allChars) {
+    if (kind === "zhuyin") {
+      const distractors = shuffle(allZy.filter((z) => z !== info.z)).slice(0, 3);
+      const options = shuffle([info.z, ...distractors]).map((z) => ({ label: z, correct: z === info.z }));
+      return { kind: "zhuyin", badge: "注音大挑戰", info, options };
+    }
+    if (kind === "radical" || kind === "handwrite") {
+      const distractors = shuffle(allRadicals.filter((r) => r !== info.r)).slice(0, 3);
+      const options = shuffle([info.r, ...distractors]).map((r) => ({ label: `${r}部`, val: r, correct: r === info.r }));
+      return { kind, badge: kind === "handwrite" ? "部首手寫題" : "部首快速測驗", info, options };
+    }
+    if (kind === "homo") {
+      const words = (info.w || []).filter((w) => w[0] && w[0].length >= 2 && w[0].includes(info.c));
+      const pickedWords = shuffle(words).slice(0, 2);
+      const blanks = pickedWords.map((w) => w[0].replaceAll(info.c, "（　）"));
+      const homoChars = (info.homo || []).map((h) => h[0]).filter((ch) => ch && ch !== info.c);
+      const set = new Set([info.c]);
+      shuffle(homoChars).forEach((ch) => { if (set.size < 4) set.add(ch); });
+      const sameSound = shuffle(allChars.filter((c) => c.c !== info.c && c.z[0] === info.z[0]));
+      sameSound.forEach((c) => { if (set.size < 4) set.add(c.c); });
+      shuffle(allChars).forEach((c) => { if (set.size < 4) set.add(c.c); });
+      const options = shuffle([...set]).map((ch) => ({ label: ch, correct: ch === info.c }));
+      const homoNotes = (info.homo || []).map((h) => `${h[0]}（${h[1]}）`).join("、");
+      return {
+        kind: "homo",
+        badge: "同音字辨析",
+        info,
+        blanks,
+        options,
+        explain: `正確國字是「${info.c}」（${info.z}），詞語如「${pickedWords.map((w) => w[0]).join("」、「")}」${homoNotes ? "；同音／音近字辨析：" + homoNotes : ""}。`
+      };
+    }
+    if (kind === "poly") {
+      const pEntry = info.poly[Math.floor(Math.random() * info.poly.length)];
+      const word = pEntry.words[Math.floor(Math.random() * pEntry.words.length)];
+      const set = new Set([pEntry.z]);
+      info.poly.forEach((p) => { if (set.size < 4) set.add(p.z); });
+      shuffle(allZy.filter((z) => !set.has(z))).forEach((z) => { if (set.size < 4) set.add(z); });
+      const options = shuffle([...set]).map((z) => ({ label: z, correct: z === pEntry.z }));
+      const detail = info.poly.map((p) => `${p.z}（${p.mean}如：${p.words.slice(0, 2).join("、")}）`).join("；");
+      return {
+        kind: "poly",
+        badge: "多音字測驗",
+        info,
+        word,
+        targetZy: pEntry.z,
+        options,
+        explain: `在「${word}」裡，「${info.c}」唸作 ${pEntry.z}。完整多音整理：${detail}`
+      };
+    }
+    if (kind === "vocab") {
+      const useDef = Math.random() < 0.5 && info.def && info.def.length;
+      if (useDef) {
+        const cleanDef = info.def[0].replaceAll(info.c, "□");
+        const distractors = shuffle(allChars.filter((c) => c.c !== info.c)).slice(0, 3).map((c) => c.c);
+        const options = shuffle([info.c, ...distractors]).map((ch) => ({ label: ch, correct: ch === info.c }));
+        return {
+          kind: "vocab",
+          sub: "def",
+          badge: "字義測驗",
+          info,
+          prompt: `下列哪一個字的意思是「${cleanDef}」？`,
+          options,
+          explain: `「${info.c}」（${info.z}，${info.r}部）：${info.def[0]}（詞語如：${(info.w || []).slice(0, 2).map((w) => w[0]).join("、")}）`
+        };
+      }
+      const words = (info.w || []).filter((w) => w[0] && w[0].length >= 2 && w[0].includes(info.c));
+      const wPick = words.length ? words[Math.floor(Math.random() * words.length)] : [info.c, info.z];
+      const blankWord = wPick[0].replaceAll(info.c, "（　）");
+      const distractors = [];
+      const set = new Set([info.c]);
+      (info.homo || []).forEach((h) => { if (set.size < 3 && h[0] && !set.has(h[0])) { set.add(h[0]); distractors.push(h[0]); } });
+      shuffle(allChars.filter((c) => !set.has(c.c))).forEach((c) => { if (set.size < 4) { set.add(c.c); distractors.push(c.c); } });
+      const options = shuffle([info.c, ...distractors]).slice(0, 4).map((ch) => ({ label: ch, correct: ch === info.c }));
+      return {
+        kind: "vocab",
+        sub: "word",
+        badge: "詞語填空",
+        info,
+        word: wPick[0],
+        blankWord,
+        prompt: `詞語「${blankWord}」的括弧裡，搭配注音「${info.z}」應該填哪一個字？`,
+        options,
+        explain: `完整詞語是「${wPick[0]}」（${wPick[1] || info.z}），「${info.c}」字義：${info.def && info.def[0] ? info.def[0] : info.r + "部"}`
+      };
+    }
+    return null;
+  }
+
+  function makeIdiomQuestion(key, allKeys) {
+    const target = IDIOM_DB[key];
+    const distractors = shuffle(allKeys.filter((k) => k !== key)).slice(0, 3).map((k) => IDIOM_DB[k]);
+    const mode = Math.floor(Math.random() * 3); // 0: 看成語選意思, 1: 例句填空, 2: 看意思選成語
+    if (mode === 1 && target.e && target.e.includes(target.t)) {
+      const blankSent = target.e.replaceAll(target.t, "＿＿＿＿");
+      const options = shuffle([target, ...distractors]).map((o) => ({ label: o.t, correct: o.t === target.t }));
+      return { kind: "idiom", sub: "cloze", badge: "成語填空", idiom: target, blankSent, options };
+    }
+    if (mode === 2) {
+      const options = shuffle([target, ...distractors]).map((o) => ({ label: o.t, correct: o.t === target.t }));
+      return { kind: "idiom", sub: "reverse", badge: "成語配對", idiom: target, options };
+    }
+    const options = shuffle([target, ...distractors]).map((o) => ({ label: o.m, correct: o.t === target.t }));
+    return { kind: "idiom", sub: "meaning", badge: "成語知多少", idiom: target, options };
+  }
+
   function buildQuizQuestions() {
-    const entries = getActiveCharEntries(true);
-    const pool = entries.length >= 4 ? entries.map((e) => CHAR_DB[e.char]) : Object.values(CHAR_DB);
+    const targetCount = clampMathCount(state.quizCount);
+    const allChars = Object.values(CHAR_DB);
+    const allZy = [...new Set(allChars.map((c) => c.z))];
+    const allRadicals = [...new Set(allChars.map((c) => c.r))];
+    const allIdiomKeys = Object.keys(IDIOM_DB);
 
     if (state.quizSub === "idiom") {
       const lessonIdiomKeys = new Set();
-      pool.forEach((c) => (c.idioms || []).forEach((k) => lessonIdiomKeys.add(k)));
-      const allKeys = Object.keys(IDIOM_DB);
+      getActiveCharEntries(true).forEach((e) => {
+        const c = CHAR_DB[e.char];
+        if (c) (c.idioms || []).forEach((k) => { if (IDIOM_DB[k]) lessonIdiomKeys.add(k); });
+      });
       const picked = [...lessonIdiomKeys];
-      while (picked.length < 6 && picked.length < allKeys.length) {
-        const k = allKeys[Math.floor(Math.random() * allKeys.length)];
-        if (!picked.includes(k)) picked.push(k);
+      shuffle(allIdiomKeys).forEach((k) => {
+        if (picked.length < targetCount && !picked.includes(k)) picked.push(k);
+      });
+      state.quizQuestions = shuffle(picked).slice(0, Math.min(targetCount, picked.length)).map((key) => makeIdiomQuestion(key, allIdiomKeys));
+    } else if (state.quizSub === "homo") {
+      const pool = getMandarinQuizPool(targetCount, (c) => c.homo && c.homo.length && (c.w || []).some((w) => w[0] && w[0].length >= 2 && w[0].includes(c.c)));
+      state.quizQuestions = pool.map((info) => makeMandarinQuestion("homo", info, allZy, allRadicals, allChars));
+    } else if (state.quizSub === "poly") {
+      const polyChars = getMandarinQuizPool(36, (c) => c.poly && c.poly.length >= 2);
+      const combos = [];
+      polyChars.forEach((info) => {
+        info.poly.forEach((p) => {
+          (p.words || []).forEach((word) => combos.push({ info, p, word }));
+        });
+      });
+      const chosen = shuffle(combos).slice(0, targetCount);
+      state.quizQuestions = chosen.map(({ info, p, word }) => {
+        const set = new Set([p.z]);
+        info.poly.forEach((x) => { if (set.size < 4) set.add(x.z); });
+        shuffle(allZy.filter((z) => !set.has(z))).forEach((z) => { if (set.size < 4) set.add(z); });
+        const options = shuffle([...set]).map((z) => ({ label: z, correct: z === p.z }));
+        const detail = info.poly.map((x) => `${x.z}（${x.mean}如：${x.words.slice(0, 2).join("、")}）`).join("；");
+        return {
+          kind: "poly",
+          badge: "多音字測驗",
+          info,
+          word,
+          targetZy: p.z,
+          options,
+          explain: `在「${word}」裡，「${info.c}」唸作 ${p.z}。完整多音整理：${detail}`
+        };
+      });
+    } else if (state.quizSub === "vocab") {
+      const pool = getMandarinQuizPool(targetCount, (c) => c.w && c.w.length && c.def && c.def.length);
+      state.quizQuestions = pool.map((info) => makeMandarinQuestion("vocab", info, allZy, allRadicals, allChars));
+    } else if (state.quizSub === "mixed") {
+      const charPool = getMandarinQuizPool(targetCount * 2);
+      const homoPool = getMandarinQuizPool(targetCount, (c) => c.homo && c.homo.length && (c.w || []).some((w) => w[0] && w[0].length >= 2 && w[0].includes(c.c)));
+      const polyPool = getMandarinQuizPool(36, (c) => c.poly && c.poly.length >= 2);
+      const idiomPool = shuffle(allIdiomKeys);
+      const kinds = ["zhuyin", "radical", "homo", "vocab", "poly", "idiom"];
+      const qs = [];
+      let ci = 0, hi = 0, pi = 0, ii = 0;
+      for (let i = 0; i < targetCount; i++) {
+        const k = kinds[i % kinds.length];
+        let q = null;
+        if (k === "idiom" && ii < idiomPool.length) {
+          q = makeIdiomQuestion(idiomPool[ii++], allIdiomKeys);
+        } else if (k === "poly" && polyPool.length) {
+          q = makeMandarinQuestion("poly", polyPool[pi++ % polyPool.length], allZy, allRadicals, allChars);
+        } else if (k === "homo" && homoPool.length) {
+          q = makeMandarinQuestion("homo", homoPool[hi++ % homoPool.length], allZy, allRadicals, allChars);
+        } else if (charPool.length) {
+          const info = charPool[ci++ % charPool.length];
+          q = makeMandarinQuestion(k === "idiom" || k === "poly" || k === "homo" ? "zhuyin" : k, info, allZy, allRadicals, allChars);
+        }
+        if (q) qs.push(q);
       }
-      state.quizQuestions = shuffle(picked).slice(0, 6).map((key) => {
-        const target = IDIOM_DB[key];
-        const distractors = shuffle(allKeys.filter((k) => k !== key)).slice(0, 3).map((k) => IDIOM_DB[k]);
-        const options = shuffle([target, ...distractors]).map((o) => ({
-          label: o.m,
-          correct: o.t === target.t
-        }));
-        return { kind: "idiom", idiom: target, options };
-      });
-    } else if (state.quizSub === "zhuyin") {
-      const allZy = [...new Set(Object.values(CHAR_DB).map((c) => c.z))];
-      state.quizQuestions = shuffle(pool).slice(0, Math.min(8, pool.length)).map((info) => {
-        const distractors = shuffle(allZy.filter((z) => z !== info.z)).slice(0, 3);
-        const options = shuffle([info.z, ...distractors]).map((z) => ({
-          label: z,
-          correct: z === info.z
-        }));
-        return { kind: "zhuyin", info, options };
-      });
+      state.quizQuestions = shuffle(qs);
     } else {
-      const allRadicals = [...new Set(Object.values(CHAR_DB).map((c) => c.r))];
-      state.quizQuestions = shuffle(pool).slice(0, Math.min(8, pool.length)).map((info) => {
-        const distractors = shuffle(allRadicals.filter((r) => r !== info.r)).slice(0, 3);
-        const options = shuffle([info.r, ...distractors]).map((r) => ({
-          label: `${r}部`,
-          val: r,
-          correct: r === info.r
-        }));
-        return { kind: state.quizSub, info, options };
-      });
+      const pool = getMandarinQuizPool(targetCount);
+      state.quizQuestions = pool.map((info) => makeMandarinQuestion(state.quizSub, info, allZy, allRadicals, allChars));
     }
 
     state.quizIdx = 0;
@@ -1715,14 +1888,19 @@
     if (!state.quizQuestions.length) buildQuizQuestions();
 
     const subTabs = [
-      { id: "radical", label: "部首快速測驗" },
-      { id: "handwrite", label: "部首手寫題" },
-      { id: "idiom", label: "成語知多少" },
-      { id: "zhuyin", label: "注音大挑戰" }
+      { id: "mixed", label: "🎯 綜合大挑戰" },
+      { id: "zhuyin", label: "注音大挑戰" },
+      { id: "radical", label: "部首測驗" },
+      { id: "handwrite", label: "部首手寫" },
+      { id: "homo", label: "同音字辨析" },
+      { id: "poly", label: "多音字測驗" },
+      { id: "vocab", label: "詞語與字義" },
+      { id: "idiom", label: "成語知多少" }
     ];
 
     const finished = state.quizIdx >= state.quizQuestions.length;
     const q = state.quizQuestions[state.quizIdx];
+    const curCount = clampMathCount(state.quizCount);
 
     return `
       <div class="kc-stroke-top">
@@ -1743,6 +1921,16 @@
         ` : ""}
       </div>
 
+      <div class="kc-panel kc-no-print kc-count-bar">
+        <div class="kc-count-picker" role="group" aria-label="國語測驗題數">
+          <span class="kc-count-label">題數</span>
+          <div class="kc-seg">
+            ${MATH_COUNT_OPTIONS.map((n) => `<button type="button" data-quiz-count="${n}" class="${curCount === n ? "active" : ""}">${n} 題</button>`).join("")}
+          </div>
+        </div>
+        <span class="kc-count-hint">優先從所選課次出題，不足時自動由同年級字庫補足</span>
+      </div>
+
       <section class="kc-quiz-card">
         ${finished ? renderQuizSummary() : renderQuizQuestion(q)}
       </section>
@@ -1758,7 +1946,7 @@
         <div style="font-size:44px; margin-bottom:6px;">${pct === 100 ? "🏆" : pct >= 70 ? "🌟" : "💪"}</div>
         <h2 style="margin:0 0 8px; font-size:24px;">測驗完成！答對 ${state.quizScore} / ${total} 題（${pct} 分）</h2>
         <p style="color:var(--kc-muted); margin:0 0 20px;">${cheer}</p>
-        <button type="button" class="kc-btn primary" id="kc-quiz-restart">↺ 再測驗一次</button>
+        <button type="button" class="kc-btn primary" id="kc-quiz-restart">↺ 再測驗一次（全新 ${total} 題）</button>
       </div>
     `;
   }
@@ -1766,14 +1954,17 @@
   function renderQuizQuestion(q) {
     const total = state.quizQuestions.length;
     const letters = ["A", "B", "C", "D"];
+    const progressBar = `
+      <div class="kc-quiz-progress">
+        <span>第 ${state.quizIdx + 1} 題／共 ${total} 題${q.badge ? ` <span class="kc-quiz-badge">${esc(q.badge)}</span>` : ""}</span>
+        <span>目前答對 ${state.quizScore} 題</span>
+      </div>
+    `;
 
     if (q.kind === "handwrite") {
       const showZy = !state.quizHideZy || state.quizHwRevealed;
       return `
-        <div class="kc-quiz-progress">
-          <span>第 ${state.quizIdx + 1} 題／共 ${total} 題</span>
-          <span>目前答對 ${state.quizScore} 題</span>
-        </div>
+        ${progressBar}
         <div class="kc-quiz-prompt">
           <div style="display:flex; align-items:center; gap:12px;">
             <div class="kc-tian"><span class="kc-tian-char">${esc(q.info.c)}</span></div>
@@ -1814,18 +2005,28 @@
     }
 
     if (q.kind === "idiom") {
+      const isMeaning = q.sub === "meaning" || !q.sub;
       return `
-        <div class="kc-quiz-progress">
-          <span>第 ${state.quizIdx + 1} 題／共 ${total} 題</span>
-          <span>目前答對 ${state.quizScore} 題</span>
-        </div>
+        ${progressBar}
         <div class="kc-quiz-prompt">
-          <div style="font-family:var(--kc-font-kai); font-size:34px; font-weight:700; display:flex; align-items:center; gap:6px;">
-            ${renderWordWithZy(q.idiom.t, q.idiom.z.join(" "), true, "md")}
-          </div>
-          <h3 class="kc-quiz-question">請問這個成語的意思是什麼？</h3>
+          ${isMeaning ? `
+            <div style="font-family:var(--kc-font-kai); font-size:34px; font-weight:700; display:flex; align-items:center; gap:6px;">
+              ${renderWordWithZy(q.idiom.t, q.idiom.z.join(" "), true, "md")}
+            </div>
+            <h3 class="kc-quiz-question">請問這個成語的意思是什麼？</h3>
+          ` : q.sub === "cloze" ? `
+            <div style="font-size:19px; line-height:1.7; max-width:600px; text-align:left; background:#fffaf0; border:1.5px solid #f0e3c8; border-radius:12px; padding:14px 18px;">
+              ${esc(q.blankSent)}
+            </div>
+            <h3 class="kc-quiz-question">請選出最適合填入畫線處的成語：</h3>
+          ` : `
+            <div style="font-size:18px; line-height:1.65; max-width:600px; background:#fffaf0; border:1.5px solid #f0e3c8; border-radius:12px; padding:14px 18px;">
+              「${esc(q.idiom.m)}」
+            </div>
+            <h3 class="kc-quiz-question">請問哪一個成語符合上面這段解釋？</h3>
+          `}
         </div>
-        <div class="kc-quiz-options single-col">
+        <div class="kc-quiz-options ${isMeaning ? "single-col" : ""}">
           ${q.options.map((opt, i) => {
             let cls = "";
             if (state.quizAnswered) {
@@ -1835,15 +2036,128 @@
             return `
               <button type="button" class="kc-opt-btn ${cls}" data-quiz-pick="${i}" ${state.quizAnswered ? "disabled" : ""}>
                 <span class="kc-opt-key">${letters[i]}</span>
-                <span style="font-size:15.5px; line-height:1.5;">${esc(opt.label)}</span>
+                <span style="${isMeaning ? "font-size:15.5px; line-height:1.5;" : "font-family:var(--kc-font-kai); font-size:22px;"}">${esc(opt.label)}</span>
               </button>
             `;
           }).join("")}
         </div>
         ${state.quizAnswered ? `
           <div class="kc-quiz-feedback ${q.options[state.quizPicked].correct ? "ok" : "err"}">
-            ${q.options[state.quizPicked].correct ? "✓ 答對了！" : "✕ 答錯了，綠色選項才是正確意思唷！"}
+            ${q.options[state.quizPicked].correct ? "✓ 答對了！" : `✕ 答錯了！正確成語是「${esc(q.idiom.t)}」：${esc(q.idiom.m)}`}
             <div style="margin-top:6px; font-weight:400;">例句：${esc(q.idiom.e)}</div>
+          </div>
+          <div style="text-align:right; margin-top:14px;">
+            <button type="button" class="kc-btn primary" id="kc-quiz-next">${state.quizIdx + 1 >= total ? "查看成績" : "下一題 ›"}</button>
+          </div>
+        ` : ""}
+      `;
+    }
+
+    if (q.kind === "homo") {
+      return `
+        ${progressBar}
+        <div class="kc-quiz-prompt">
+          <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap; justify-content:center;">
+            ${renderZhuyin(q.info.z, "xl")}
+            <div style="font-family:var(--kc-font-kai); font-size:28px; font-weight:700;">
+              ${q.blanks.map((b) => `「${esc(b)}」`).join("、")}
+            </div>
+          </div>
+          <h3 class="kc-quiz-question">請問哪一個字可以填入上面的括弧中？</h3>
+        </div>
+        <div class="kc-quiz-options">
+          ${q.options.map((opt, i) => {
+            let cls = "";
+            if (state.quizAnswered) {
+              if (opt.correct) cls = "correct";
+              else if (state.quizPicked === i) cls = "wrong";
+            }
+            return `
+              <button type="button" class="kc-opt-btn ${cls}" data-quiz-pick="${i}" ${state.quizAnswered ? "disabled" : ""}>
+                <span class="kc-opt-key">${letters[i]}</span>
+                <span style="font-family:var(--kc-font-kai); font-size:28px;">${esc(opt.label)}</span>
+              </button>
+            `;
+          }).join("")}
+        </div>
+        ${state.quizAnswered ? `
+          <div class="kc-quiz-feedback ${q.options[state.quizPicked].correct ? "ok" : "err"}">
+            ${q.options[state.quizPicked].correct ? "✓ 答對了！" : "✕ 答錯了，看看下面辨析就能記起來！"}
+            <div style="margin-top:6px; font-weight:400;">${esc(q.explain)}</div>
+          </div>
+          <div style="text-align:right; margin-top:14px;">
+            <button type="button" class="kc-btn primary" id="kc-quiz-next">${state.quizIdx + 1 >= total ? "查看成績" : "下一題 ›"}</button>
+          </div>
+        ` : ""}
+      `;
+    }
+
+    if (q.kind === "poly") {
+      const highlighted = [...q.word].map((ch) => ch === q.info.c ? `<span class="kc-highlight-char">${esc(ch)}</span>` : esc(ch)).join("");
+      return `
+        ${progressBar}
+        <div class="kc-quiz-prompt">
+          <div style="font-family:var(--kc-font-kai); font-size:38px; font-weight:700; letter-spacing:4px;">${highlighted}</div>
+          <h3 class="kc-quiz-question">在「${esc(q.word)}」中，紅色的「${esc(q.info.c)}」應該唸作哪一個注音？</h3>
+        </div>
+        <div class="kc-quiz-options">
+          ${q.options.map((opt, i) => {
+            let cls = "";
+            if (state.quizAnswered) {
+              if (opt.correct) cls = "correct";
+              else if (state.quizPicked === i) cls = "wrong";
+            }
+            return `
+              <button type="button" class="kc-opt-btn ${cls}" data-quiz-pick="${i}" ${state.quizAnswered ? "disabled" : ""}>
+                <span class="kc-opt-key">${letters[i]}</span>
+                <span style="font-family:var(--kc-font-kai); font-size:24px;">${esc(opt.label)}</span>
+              </button>
+            `;
+          }).join("")}
+        </div>
+        ${state.quizAnswered ? `
+          <div class="kc-quiz-feedback ${q.options[state.quizPicked].correct ? "ok" : "err"}">
+            ${q.options[state.quizPicked].correct ? "✓ 答對了！" : `✕ 答錯了！這裡要唸「${esc(q.targetZy)}」。`}
+            <div style="margin-top:6px; font-weight:400;">${esc(q.explain)}</div>
+          </div>
+          <div style="text-align:right; margin-top:14px;">
+            <button type="button" class="kc-btn primary" id="kc-quiz-next">${state.quizIdx + 1 >= total ? "查看成績" : "下一題 ›"}</button>
+          </div>
+        ` : ""}
+      `;
+    }
+
+    if (q.kind === "vocab") {
+      return `
+        ${progressBar}
+        <div class="kc-quiz-prompt">
+          ${q.sub === "word" ? `
+            <div style="display:flex; align-items:center; gap:14px; justify-content:center;">
+              ${renderZhuyin(q.info.z, "xl")}
+              <div style="font-family:var(--kc-font-kai); font-size:32px; font-weight:700;">${esc(q.blankWord)}</div>
+            </div>
+          ` : ""}
+          <h3 class="kc-quiz-question" style="max-width:620px; line-height:1.55;">${esc(q.prompt)}</h3>
+        </div>
+        <div class="kc-quiz-options">
+          ${q.options.map((opt, i) => {
+            let cls = "";
+            if (state.quizAnswered) {
+              if (opt.correct) cls = "correct";
+              else if (state.quizPicked === i) cls = "wrong";
+            }
+            return `
+              <button type="button" class="kc-opt-btn ${cls}" data-quiz-pick="${i}" ${state.quizAnswered ? "disabled" : ""}>
+                <span class="kc-opt-key">${letters[i]}</span>
+                <span style="font-family:var(--kc-font-kai); font-size:28px;">${esc(opt.label)}</span>
+              </button>
+            `;
+          }).join("")}
+        </div>
+        ${state.quizAnswered ? `
+          <div class="kc-quiz-feedback ${q.options[state.quizPicked].correct ? "ok" : "err"}">
+            ${q.options[state.quizPicked].correct ? "✓ 答對了！" : `✕ 答錯了！正確答案是「${esc(q.info.c)}」。`}
+            <div style="margin-top:6px; font-weight:400;">${esc(q.explain)}</div>
           </div>
           <div style="text-align:right; margin-top:14px;">
             <button type="button" class="kc-btn primary" id="kc-quiz-next">${state.quizIdx + 1 >= total ? "查看成績" : "下一題 ›"}</button>
@@ -1857,10 +2171,7 @@
     const showZy = !isZhuyin && (!state.quizHideZy || state.quizAnswered);
 
     return `
-      <div class="kc-quiz-progress">
-        <span>第 ${state.quizIdx + 1} 題／共 ${total} 題</span>
-        <span>目前答對 ${state.quizScore} 題</span>
-      </div>
+      ${progressBar}
       <div class="kc-quiz-prompt">
         <div style="display:flex; align-items:center; gap:12px;">
           <div class="kc-tian"><span class="kc-tian-char">${esc(q.info.c)}</span></div>
@@ -3182,6 +3493,14 @@
     document.querySelectorAll("[data-quiz-sub]").forEach((btn) => {
       btn.onclick = () => {
         state.quizSub = btn.dataset.quizSub;
+        buildQuizQuestions();
+        render();
+      };
+    });
+    document.querySelectorAll("[data-quiz-count]").forEach((btn) => {
+      btn.onclick = () => {
+        state.quizCount = clampMathCount(btn.dataset.quizCount);
+        savePersisted();
         buildQuizQuestions();
         render();
       };
