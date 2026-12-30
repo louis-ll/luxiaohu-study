@@ -6,6 +6,42 @@
   "use strict";
 
   const STORAGE_KEY = "kc_study_state_v1";
+  const PROFILES_KEY = "kc_profiles_v1";
+  const USER_AVATARS = ["🐯", "🐱", "🐰", "🐻", "🦊", "🐼", "🦄", "🦖"];
+
+  function getProfileStorageKey(profileId) {
+    return !profileId || profileId === "default" ? STORAGE_KEY : `${STORAGE_KEY}_${profileId}`;
+  }
+
+  function loadProfiles() {
+    const fallback = { activeId: "default", list: [{ id: "default", name: "陸小虎", avatar: "🐯" }] };
+    try {
+      const raw = localStorage.getItem(PROFILES_KEY);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.list) || !parsed.list.length) return fallback;
+      const list = parsed.list
+        .filter((u) => u && u.id && u.name)
+        .map((u) => ({ id: String(u.id), name: String(u.name).slice(0, 12), avatar: u.avatar || "🐯" }));
+      if (!list.length) return fallback;
+      const activeId = list.some((u) => u.id === parsed.activeId) ? parsed.activeId : list[0].id;
+      return { activeId, list };
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  const profiles = loadProfiles();
+
+  function saveProfiles() {
+    try {
+      localStorage.setItem(PROFILES_KEY, JSON.stringify(profiles));
+    } catch (_) {}
+  }
+
+  function getActiveProfile() {
+    return profiles.list.find((u) => u.id === profiles.activeId) || profiles.list[0];
+  }
 
   // 預設狀態
   const defaultPersisted = {
@@ -30,6 +66,11 @@
     mathUnits: ["mk3-1"],
     mathTab: "practice", // 'summary' | 'practice' | 'quiz' | 'print'
     mathStars: 0,
+    chineseQuizStars: 0,
+    spentStars: 0,
+    monsterCollection: {}, // { monsterId: count }
+    monsterDraws: 0,
+    buddyMonsterId: null,
     quizCount: 10,
     mathQuizCount: 10,
     mathWsCount: 10,
@@ -43,9 +84,9 @@
     return Math.min(30, Math.max(10, v));
   }
 
-  function loadPersisted() {
+  function loadPersisted(profileId = profiles.activeId) {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(getProfileStorageKey(profileId));
       if (!raw) return { ...defaultPersisted };
       const parsed = JSON.parse(raw);
       return {
@@ -55,6 +96,11 @@
         strokeMistakes: parsed.strokeMistakes || {},
         mathUnits: parsed.mathUnits || defaultPersisted.mathUnits,
         mathStars: Number(parsed.mathStars || 0),
+        chineseQuizStars: Number(parsed.chineseQuizStars || 0),
+        spentStars: Number(parsed.spentStars || 0),
+        monsterCollection: parsed.monsterCollection && typeof parsed.monsterCollection === "object" ? parsed.monsterCollection : {},
+        monsterDraws: Number(parsed.monsterDraws || 0),
+        buddyMonsterId: parsed.buddyMonsterId || null,
         quizCount: clampMathCount(parsed.quizCount),
         mathQuizCount: clampMathCount(parsed.mathQuizCount),
         mathWsCount: clampMathCount(parsed.mathWsCount),
@@ -68,7 +114,7 @@
 
   function savePersisted() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      localStorage.setItem(getProfileStorageKey(profiles.activeId), JSON.stringify({
         subject: state.subject,
         pub: state.pub,
         grade: state.grade,
@@ -90,6 +136,11 @@
         mathUnits: state.mathUnits,
         mathTab: state.mathTab,
         mathStars: state.mathStars,
+        chineseQuizStars: state.chineseQuizStars,
+        spentStars: state.spentStars,
+        monsterCollection: state.monsterCollection,
+        monsterDraws: state.monsterDraws,
+        buddyMonsterId: state.buddyMonsterId,
         quizCount: state.quizCount,
         mathQuizCount: state.mathQuizCount,
         mathWsCount: state.mathWsCount,
@@ -174,8 +225,71 @@
     mathQuizPicked: null,
     mathWsQs: [],
     mathWsIncludeAns: true,
-    mathWsAnsOnly: false
+    mathWsAnsOnly: false,
+
+    // Monster Gacha & Collection runtime
+    monsterFilter: "all", // 'all' | 'owned' | 'missing'
+    monsterDrawing: false,
+    monsterReveal: null,
+    monsterInspectId: null,
+
+    // User Switcher Modal runtime
+    userModalOpen: false,
+    newUserAvatar: "🐱"
   };
+
+  function getProfileStats(profileId) {
+    if (profileId === profiles.activeId) {
+      return { availStars: getAvailableStars(), ownedCount: getOwnedMonsterCount(), grade: state.grade };
+    }
+    const d = loadPersisted(profileId);
+    const total = Object.values(d.strokeStars || {}).reduce((a, b) => a + b, 0) + (d.chineseQuizStars || 0) + (d.mathStars || 0);
+    const availStars = Math.max(0, total - (d.spentStars || 0));
+    const ownedCount = Object.keys(d.monsterCollection || {}).filter((k) => (d.monsterCollection[k] || 0) > 0).length;
+    return { availStars, ownedCount, grade: d.grade || "三年級" };
+  }
+
+  function switchProfile(profileId) {
+    if (!profiles.list.some((u) => u.id === profileId)) return;
+    savePersisted();
+    stopStrokeAnim();
+    profiles.activeId = profileId;
+    saveProfiles();
+    const fresh = loadPersisted(profileId);
+    Object.assign(state, fresh, {
+      searchQuery: "",
+      activeCharIdx: 0,
+      showDef: false,
+      idiomModalKey: null,
+      strokeCustomChars: null,
+      strokeCharIdx: 0,
+      strokeStep: 0,
+      strokeCompleted: false,
+      dictIdx: 0,
+      dictRevealed: false,
+      dictDataUrl: "",
+      quizQuestions: [],
+      quizIdx: 0,
+      quizScore: 0,
+      quizAnswered: false,
+      quizPicked: null,
+      mathCurrentQ: null,
+      mathAnswered: false,
+      mathPicked: null,
+      mathScratchDataUrl: "",
+      mathQuizQs: [],
+      mathQuizIdx: 0,
+      mathQuizScore: 0,
+      mathQuizAnswered: false,
+      mathQuizPicked: null,
+      mathWsQs: [],
+      monsterDrawing: false,
+      monsterReveal: null,
+      monsterInspectId: null,
+      userModalOpen: false
+    });
+    render();
+  }
 
   // ==========================================================================
   // Utilities: HTML Escape, Zhuyin Vertical Rendering, TTS & Web Audio SFX
@@ -383,8 +497,101 @@
     return list;
   }
 
+  const MONSTER_DRAW_COST = 10;
+
   function getTotalStars() {
-    return Object.values(state.strokeStars).reduce((a, b) => a + b, 0) + (state.mathStars || 0);
+    return Object.values(state.strokeStars).reduce((a, b) => a + b, 0)
+      + (state.chineseQuizStars || 0)
+      + (state.mathStars || 0);
+  }
+
+  function getAvailableStars() {
+    return Math.max(0, getTotalStars() - (state.spentStars || 0));
+  }
+
+  function getOwnedMonsterCount() {
+    return Object.keys(state.monsterCollection || {}).filter((k) => (state.monsterCollection[k] || 0) > 0).length;
+  }
+
+  function getMonsterById(id) {
+    if (typeof MONSTERS_DB === "undefined") return null;
+    return MONSTERS_DB.find((m) => m.id === Number(id)) || null;
+  }
+
+  function getMonsterTier(lv) {
+    if (typeof MONSTER_TIERS === "undefined") return { lv, title: `LV.${lv}`, badge: `LV.${lv}`, color: "#7b68ee", bg: "#f4f1ff", stars: lv };
+    return MONSTER_TIERS.find((t) => t.lv === lv) || MONSTER_TIERS[0];
+  }
+
+  function getMonsterAtlasSrc() {
+    return (typeof window !== "undefined" && window.LUXIAOHU_MONSTERS_ATLAS_SRC) || "./monsters-atlas.jpg";
+  }
+
+  function renderMonsterSprite(id, extraClass = "") {
+    const idx = Math.max(0, Math.min(49, Number(id) - 1));
+    const row = Math.floor(idx / 10);
+    const col = idx % 10;
+    const xPct = ((col / 9) * 100).toFixed(4);
+    const yPct = ((row / 4) * 100).toFixed(4);
+    return `<div class="kc-monster-art ${extraClass}" style="background-image:url('${getMonsterAtlasSrc()}'); background-position:${xPct}% ${yPct}%;"></div>`;
+  }
+
+  function rollRandomMonster() {
+    if (typeof MONSTERS_DB === "undefined" || !MONSTERS_DB.length) return { monster: null, wasPity: false };
+    const nextDraw = (state.monsterDraws || 0) + 1;
+    const wasPity = nextDraw % 10 === 0;
+    let pickedLv = 1;
+    if (wasPity) {
+      pickedLv = Math.random() < 0.30 ? 5 : 4;
+    } else {
+      const tiers = typeof MONSTER_TIERS !== "undefined" ? MONSTER_TIERS : [{ lv: 1, weight: 100 }];
+      const sum = tiers.reduce((a, t) => a + t.weight, 0);
+      let r = Math.random() * sum;
+      for (const t of tiers) {
+        r -= t.weight;
+        if (r <= 0) { pickedLv = t.lv; break; }
+      }
+    }
+    const pool = MONSTERS_DB.filter((m) => m.lv === pickedLv);
+    const unowned = pool.filter((m) => !(state.monsterCollection && state.monsterCollection[m.id] > 0));
+    const source = (unowned.length && Math.random() < 0.75) ? unowned : pool;
+    const monster = source[Math.floor(Math.random() * source.length)];
+    return { monster, wasPity };
+  }
+
+  let monsterDrawTimer = null;
+  function performMonsterDraw() {
+    if (state.monsterDrawing) return;
+    if (getAvailableStars() < MONSTER_DRAW_COST) return;
+    const { monster, wasPity } = rollRandomMonster();
+    if (!monster) return;
+
+    const prevCount = (state.monsterCollection && state.monsterCollection[monster.id]) || 0;
+    state.spentStars = (state.spentStars || 0) + MONSTER_DRAW_COST;
+    state.monsterDraws = (state.monsterDraws || 0) + 1;
+    if (!state.monsterCollection) state.monsterCollection = {};
+    state.monsterCollection[monster.id] = prevCount + 1;
+    if (!state.buddyMonsterId) state.buddyMonsterId = monster.id;
+    state.monsterInspectId = null;
+    state.monsterReveal = null;
+    state.monsterDrawing = true;
+    savePersisted();
+    playChime("ok");
+    render();
+
+    if (monsterDrawTimer) clearTimeout(monsterDrawTimer);
+    monsterDrawTimer = setTimeout(() => {
+      state.monsterDrawing = false;
+      state.monsterReveal = {
+        monster,
+        isNew: prevCount === 0,
+        count: prevCount + 1,
+        drawNumber: state.monsterDraws,
+        wasPity
+      };
+      playChime("win");
+      render();
+    }, 800);
   }
 
   function findCharAppearances(ch) {
@@ -416,6 +623,8 @@
     if (!root) return;
 
     const isMath = state.subject === "math";
+    const isMonsters = state.subject === "monsters";
+    const isChinese = !isMath && !isMonsters;
     const lessons = getGradeLessons();
     const selectedLessons = getSelectedLessonsList();
     const mistakeCount = Object.values(state.strokeMistakes).filter((n) => n > 0).length;
@@ -425,17 +634,17 @@
     root.innerHTML = `
       <div class="kc-app">
         <div class="kc-top-strip kc-no-print">
-          <strong>陸小虎學習站</strong>・國小一～六年級國語生字聽寫、筆順描紅、數學圖解互動與 A4 練習卷
+          <strong>陸小虎學習站</strong>・國小一～六年級國語生字聽寫、筆順描紅、數學圖解互動、集星抽 50 隻小妖怪
         </div>
 
         <div class="kc-wrap">
           ${renderHeader()}
-          ${!isMath && state.searchQuery.trim() ? renderSearchPanel() : ""}
-          ${isMath ? renderMathSelectorPanel(mathUnits, selectedMathUnits) : renderSelectorPanel(lessons, selectedLessons)}
-          ${isMath ? renderMathTabsRow() : renderTabsRow()}
+          ${isChinese && state.searchQuery.trim() ? renderSearchPanel() : ""}
+          ${isMonsters ? "" : (isMath ? renderMathSelectorPanel(mathUnits, selectedMathUnits) : renderSelectorPanel(lessons, selectedLessons))}
+          ${isMonsters ? "" : (isMath ? renderMathTabsRow() : renderTabsRow())}
 
           <main id="kc-main-view">
-            ${!isMath ? `
+            ${isMonsters ? renderMonstersPage() : isChinese ? `
               ${state.tab === "overview" ? renderOverviewTab(selectedLessons) : ""}
               ${state.tab === "stroke" ? renderStrokeTab(mistakeCount) : ""}
               ${state.tab === "dictation" ? renderDictationTab(selectedLessons) : ""}
@@ -452,18 +661,22 @@
           </main>
 
           <footer class="kc-footer kc-no-print">
-            陸小虎學習站・支援南一、康軒、翰林一至六年級 115 上學期完整國語課次與數學單元、看注音寫生字、筆順描紅、計算紙練習與 A4 練習卷列印。練習紀錄自動儲存在此瀏覽器中。
+            陸小虎學習站・支援南一、康軒、翰林一至六年級 115 上學期完整國語課次與數學單元、看注音寫生字、筆順描紅、計算紙練習、A4 練習卷列印與 50 隻小妖怪集星抽卡圖鑑。練習紀錄自動儲存在此瀏覽器中。
           </footer>
         </div>
 
-        ${!isMath && state.idiomModalKey ? renderIdiomModal(state.idiomModalKey) : ""}
+        ${isChinese && state.idiomModalKey ? renderIdiomModal(state.idiomModalKey) : ""}
+        ${state.monsterDrawing ? renderMonsterDrawingOverlay() : ""}
+        ${state.monsterReveal ? renderMonsterRevealModal(state.monsterReveal) : ""}
+        ${state.monsterInspectId ? renderMonsterInspectModal(state.monsterInspectId) : ""}
+        ${state.userModalOpen ? renderUserModal() : ""}
       </div>
     `;
 
     bindEvents();
 
     // Post-render canvas initialization
-    if (!isMath) {
+    if (isChinese) {
       if (state.tab === "stroke") {
         initStrokeCanvas();
       } else if (state.tab === "dictation" && !state.dictRevealed) {
@@ -471,14 +684,20 @@
       } else if (state.tab === "quiz" && state.quizSub === "handwrite" && !state.quizHwRevealed) {
         initQuizHandwriteCanvas();
       }
-    } else if (state.mathTab === "practice") {
+    } else if (isMath && state.mathTab === "practice") {
       initMathScratchCanvas();
     }
   }
 
   function renderHeader() {
+    const availStars = getAvailableStars();
     const totalStars = getTotalStars();
+    const ownedCount = getOwnedMonsterCount();
+    const drawsReady = Math.floor(availStars / MONSTER_DRAW_COST);
     const isMath = state.subject === "math";
+    const isMonsters = state.subject === "monsters";
+    const isChinese = !isMath && !isMonsters;
+    const buddy = state.buddyMonsterId ? getMonsterById(state.buddyMonsterId) : null;
     return `
       <header class="kc-header kc-no-print">
         <div class="kc-brand" id="kc-brand-home" title="回到學習站首頁">
@@ -492,10 +711,11 @@
 
         <div class="kc-header-right">
           <div class="kc-subject-switch" role="tablist" aria-label="切換科目">
-            <button type="button" data-subject="chinese" class="${!isMath ? "active" : ""}">📖 國語</button>
+            <button type="button" data-subject="chinese" class="${isChinese ? "active" : ""}">📖 國語</button>
             <button type="button" data-subject="math" class="${isMath ? "active" : ""}">🔢 數學</button>
+            <button type="button" data-subject="monsters" class="${isMonsters ? "active" : ""}">👾 小妖怪 <span class="kc-dex-mini">${ownedCount}/50</span></button>
           </div>
-          ${!isMath ? `
+          ${isChinese ? `
             <button type="button" class="kc-dict-badge" id="kc-dict-focus" title="查國字">字</button>
             <div class="kc-search-box">
               <span class="kc-search-icon">
@@ -512,7 +732,16 @@
               <button type="button" id="kc-search-clear" class="kc-search-clear ${state.searchQuery ? "show" : ""}" aria-label="清除搜尋">✕</button>
             </div>
           ` : ""}
-          <span class="kc-star-pill" title="國語與數學累計星星">★ ${totalStars} 顆星</span>
+          <button type="button" class="kc-user-pill" id="kc-open-user-modal" title="切換或新增學習者（各自獨立保存星星與小妖怪）">
+            <span class="kc-user-ava">${esc(getActiveProfile().avatar)}</span>
+            <span class="kc-user-name">${esc(getActiveProfile().name)}</span>
+            <span class="kc-user-caret">▾</span>
+          </button>
+          <button type="button" class="kc-star-pill kc-star-btn ${drawsReady > 0 ? "ready" : ""}" id="kc-open-monsters" title="累計獲得 ${totalStars} 顆星，目前可用 ${availStars} 顆星（每 10 顆可抽 1 隻小妖怪！）">
+            ${buddy ? `<span class="kc-header-buddy" title="我的學習夥伴：${esc(buddy.name)}">${renderMonsterSprite(buddy.id, "buddy-thumb")}</span>` : ""}
+            <span>★ ${availStars} 顆星</span>
+            ${drawsReady > 0 ? `<span class="kc-draw-ready-dot">🎁 可抽 ${drawsReady} 次</span>` : ""}
+          </button>
           <span class="kc-sem-pill">115上</span>
         </div>
       </header>
@@ -3152,6 +3381,268 @@
     };
   }
 
+
+  // ==========================================================================
+  // 小妖怪圖鑑 & 集星扭蛋屋 (50 隻可愛小妖怪收集大圖鑑)
+  // ==========================================================================
+  function renderMonstersPage() {
+    const avail = getAvailableStars();
+    const total = getTotalStars();
+    const ownedCount = getOwnedMonsterCount();
+    const totalCaught = Object.values(state.monsterCollection || {}).reduce((a, b) => a + b, 0);
+    const drawsReady = Math.floor(avail / MONSTER_DRAW_COST);
+    const need = Math.max(0, MONSTER_DRAW_COST - avail);
+    const progressPct = Math.min(100, Math.round(((avail % MONSTER_DRAW_COST) / MONSTER_DRAW_COST) * 100));
+    const displayPct = avail >= MONSTER_DRAW_COST ? 100 : progressPct;
+    const toPity = 10 - ((state.monsterDraws || 0) % 10);
+    const buddy = state.buddyMonsterId ? getMonsterById(state.buddyMonsterId) : null;
+    const tiers = typeof MONSTER_TIERS !== "undefined" ? MONSTER_TIERS : [];
+    const allMonsters = typeof MONSTERS_DB !== "undefined" ? MONSTERS_DB : [];
+
+    return `
+      <section class="kc-monster-hero">
+        <div class="kc-monster-hero-top">
+          <div>
+            <div class="kc-monster-kicker">✨ 國語 & 數學通關獎勵 ✨</div>
+            <h2 class="kc-monster-title">${esc(getActiveProfile().name)} 的 50 隻可愛小妖怪收集大圖鑑</h2>
+            <p class="kc-monster-sub">完成國語聽寫、筆順、國語測驗或數學練習就能賺星星，<strong>每 10 顆星</strong>可以隨機抽 1 隻小妖怪！</p>
+          </div>
+          ${buddy ? `
+            <div class="kc-buddy-showcase" data-monster-inspect="${buddy.id}" title="點擊查看夥伴">
+              ${renderMonsterSprite(buddy.id, "buddy-card")}
+              <div class="kc-buddy-meta">
+                <span class="kc-buddy-tag">💖 我的學習夥伴</span>
+                <strong>${esc(buddy.name)}</strong>
+              </div>
+            </div>
+          ` : ""}
+        </div>
+
+        <div class="kc-monster-stats">
+          <div class="kc-mstat">
+            <span class="kc-mstat-lbl">目前可用星星</span>
+            <strong class="kc-mstat-val gold">★ ${avail} 顆</strong>
+            <span class="kc-mstat-sub">累計總星 ${total} 顆</span>
+          </div>
+          <div class="kc-mstat">
+            <span class="kc-mstat-lbl">圖鑑收集進度</span>
+            <strong class="kc-mstat-val">${ownedCount} / 50 隻</strong>
+            <span class="kc-mstat-sub">總共抽到 ${totalCaught} 隻</span>
+          </div>
+          <div class="kc-mstat kc-mstat-cta">
+            <div class="kc-mprogress-wrap">
+              <div class="kc-mprogress-text">
+                ${drawsReady > 0
+                  ? `🎉 太棒了！目前可以抽 <strong>${drawsReady}</strong> 次小妖怪！`
+                  : `距離下次抽妖怪還差 <strong>${need}</strong> 顆星（${avail} / 10）`}
+              </div>
+              <div class="kc-mprogress-bar"><div class="kc-mprogress-fill" style="width:${displayPct}%;"></div></div>
+            </div>
+            <button type="button" class="kc-gacha-btn ${drawsReady > 0 ? "ready" : ""}" id="kc-monster-draw" ${drawsReady <= 0 || state.monsterDrawing ? "disabled" : ""}>
+              ${drawsReady > 0
+                ? `🎁 花 10 顆星隨機抽 1 隻小妖怪！`
+                : `🔒 再集 ${need} 顆星就能抽囉`}
+            </button>
+            <div class="kc-pity-note">
+              ${toPity === 1 ? "🌟 下一抽觸發「10 抽大保底」：保證出現 LV.4 挑戰小妖怪或 LV.5 傳奇神獸！" : `再抽 ${toPity} 次必中 LV.4～LV.5 稀有小妖怪！`}
+            </div>
+          </div>
+        </div>
+
+        <div class="kc-tier-odds">
+          ${tiers.map((t) => `<span class="kc-odd-pill" style="background:${t.bg}; color:${t.color}; border-color:${t.color}33;">LV.${t.lv} ${t.badge} ${t.weight}%</span>`).join("")}
+        </div>
+      </section>
+
+      <div class="kc-monster-toolbar">
+        <div class="kc-seg" role="group" aria-label="篩選小妖怪">
+          <button type="button" data-monster-filter="all" class="${state.monsterFilter === "all" ? "active" : ""}">全部（50）</button>
+          <button type="button" data-monster-filter="owned" class="${state.monsterFilter === "owned" ? "active" : ""}">已收集（${ownedCount}）</button>
+          <button type="button" data-monster-filter="missing" class="${state.monsterFilter === "missing" ? "active" : ""}">尚未收集（${50 - ownedCount}）</button>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="kc-mini-btn" data-subject="chinese">📖 去國語賺星星</button>
+          <button type="button" class="kc-mini-btn" data-subject="math">🔢 去數學賺星星</button>
+        </div>
+      </div>
+
+      ${tiers.map((tier) => {
+        const list = allMonsters.filter((m) => {
+          if (m.lv !== tier.lv) return false;
+          const cnt = (state.monsterCollection && state.monsterCollection[m.id]) || 0;
+          if (state.monsterFilter === "owned") return cnt > 0;
+          if (state.monsterFilter === "missing") return cnt === 0;
+          return true;
+        });
+        if (!list.length) return "";
+        const tierOwned = allMonsters.filter((m) => m.lv === tier.lv && (state.monsterCollection && state.monsterCollection[m.id] > 0)).length;
+        return `
+          <section class="kc-tier-section">
+            <div class="kc-tier-head" style="background:${tier.bg}; border-left:5px solid ${tier.color};">
+              <strong style="color:${tier.color};">${esc(tier.title)}</strong>
+              <span class="kc-tier-prog">${tierOwned} / 10 隻</span>
+            </div>
+            <div class="kc-monster-grid">
+              ${list.map((m) => {
+                const cnt = (state.monsterCollection && state.monsterCollection[m.id]) || 0;
+                const owned = cnt > 0;
+                const isBuddy = Number(state.buddyMonsterId) === m.id;
+                const noStr = `No.${String(m.id).padStart(2, "0")}`;
+                return `
+                  <button
+                    type="button"
+                    class="kc-mcard ${owned ? "owned" : "locked"} ${m.lv === 5 ? "legendary" : ""} ${isBuddy ? "is-buddy" : ""}"
+                    ${owned ? `data-monster-inspect="${m.id}"` : "disabled"}
+                    title="${owned ? `${m.name}（已收集 ${cnt} 隻，點擊查看）` : `${noStr} 尚未收集`}"
+                  >
+                    <div class="kc-mcard-frame">
+                      ${renderMonsterSprite(m.id, owned ? "" : "silhouette")}
+                      ${!owned ? `<div class="kc-mcard-lock"><span class="kc-mlock-no">${noStr}</span><span class="kc-mlock-q">？</span></div>` : ""}
+                      ${owned && cnt > 1 ? `<span class="kc-mcard-cnt">×${cnt}</span>` : ""}
+                      ${isBuddy ? `<span class="kc-mcard-buddy-tag">夥伴</span>` : ""}
+                    </div>
+                    <div class="kc-mcard-name">${owned ? esc(m.name) : `${noStr} ？？？`}</div>
+                  </button>
+                `;
+              }).join("")}
+            </div>
+          </section>
+        `;
+      }).join("")}
+    `;
+  }
+
+  function renderMonsterDrawingOverlay() {
+    return `
+      <div class="kc-modal-backdrop">
+        <div class="kc-gacha-shaking">
+          <div class="kc-gacha-egg">🥚</div>
+          <div class="kc-gacha-text">✨ 星星能量發動中！正在召喚神秘小妖怪… ✨</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderMonsterRevealModal(rev) {
+    const m = rev.monster;
+    const tier = getMonsterTier(m.lv);
+    const avail = getAvailableStars();
+    const isBuddy = Number(state.buddyMonsterId) === m.id;
+    return `
+      <div class="kc-modal-backdrop" id="kc-monster-modal-bg">
+        <div class="kc-monster-modal ${m.lv === 5 ? "legendary" : ""}" role="dialog" aria-label="抽到小妖怪">
+          <div class="kc-reveal-top">
+            ${rev.isNew ? `<span class="kc-reveal-new">✨ NEW 新發現！</span>` : `<span class="kc-reveal-dup">🌟 再次相遇（已收集 ×${rev.count}）</span>`}
+            ${rev.wasPity ? `<span class="kc-reveal-pity">👑 10 抽大保底！</span>` : ""}
+          </div>
+          <div class="kc-reveal-card-wrap" style="--tier-color:${tier.color};">
+            ${renderMonsterSprite(m.id, "reveal-card")}
+          </div>
+          <div class="kc-reveal-tier" style="background:${tier.bg}; color:${tier.color};">
+            No.${String(m.id).padStart(2, "0")}・${esc(tier.title)}
+          </div>
+          <h3 class="kc-reveal-name">${esc(m.name)}</h3>
+          <p class="kc-reveal-desc">${esc(m.desc)}</p>
+          <div class="kc-btn-row" style="justify-content:center; margin-top:16px;">
+            <button type="button" class="kc-btn ${isBuddy ? "" : "accent"}" data-set-buddy="${m.id}">
+              ${isBuddy ? "💖 目前是你的學習夥伴" : "💖 設為學習夥伴"}
+            </button>
+            ${avail >= MONSTER_DRAW_COST ? `
+              <button type="button" class="kc-btn primary" id="kc-monster-draw-again">🎁 再抽一次（剩 ★ ${avail}）</button>
+            ` : ""}
+            <button type="button" class="kc-btn ${avail < MONSTER_DRAW_COST ? "primary" : ""}" id="kc-monster-modal-close">收進圖鑑</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderMonsterInspectModal(id) {
+    const m = getMonsterById(id);
+    if (!m) return "";
+    const tier = getMonsterTier(m.lv);
+    const cnt = (state.monsterCollection && state.monsterCollection[m.id]) || 0;
+    const isBuddy = Number(state.buddyMonsterId) === m.id;
+    return `
+      <div class="kc-modal-backdrop" id="kc-monster-modal-bg">
+        <div class="kc-monster-modal ${m.lv === 5 ? "legendary" : ""}" role="dialog" aria-label="${esc(m.name)}">
+          <div class="kc-reveal-top">
+            <span class="kc-reveal-dup">已收集 ×${cnt} 隻</span>
+          </div>
+          <div class="kc-reveal-card-wrap" style="--tier-color:${tier.color};">
+            ${renderMonsterSprite(m.id, "reveal-card")}
+          </div>
+          <div class="kc-reveal-tier" style="background:${tier.bg}; color:${tier.color};">
+            No.${String(m.id).padStart(2, "0")}・${esc(tier.title)}
+          </div>
+          <h3 class="kc-reveal-name">${esc(m.name)}</h3>
+          <p class="kc-reveal-desc">${esc(m.desc)}</p>
+          <div class="kc-btn-row" style="justify-content:center; margin-top:16px;">
+            <button type="button" class="kc-btn ${isBuddy ? "" : "primary"}" data-set-buddy="${m.id}">
+              ${isBuddy ? "💖 目前是你的學習夥伴" : "💖 設為學習夥伴"}
+            </button>
+            <button type="button" class="kc-btn" id="kc-monster-modal-close">關閉</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderUserModal() {
+    const active = getActiveProfile();
+    return `
+      <div class="kc-modal-backdrop" id="kc-user-modal-bg">
+        <div class="kc-user-modal" role="dialog" aria-label="切換或新增使用者">
+          <div class="kc-user-modal-head">
+            <div>
+              <h3>👤 切換／新增使用者</h3>
+              <p>免密碼！每位小朋友的星星、小妖怪圖鑑和練習進度都會分開保存。</p>
+            </div>
+            <button type="button" class="kc-mini-btn" id="kc-user-modal-close">✕</button>
+          </div>
+
+          <div class="kc-user-list">
+            ${profiles.list.map((u) => {
+              const isAct = u.id === profiles.activeId;
+              const st = getProfileStats(u.id);
+              return `
+                <div class="kc-user-row ${isAct ? "active" : ""}">
+                  <button type="button" class="kc-user-pick" data-switch-user="${esc(u.id)}">
+                    <span class="kc-user-row-ava">${esc(u.avatar)}</span>
+                    <span class="kc-user-row-info">
+                      <strong>${esc(u.name)} ${isAct ? `<span class="kc-user-now">使用中</span>` : ""}</strong>
+                      <span>★ ${st.availStars} 顆星・👾 ${st.ownedCount}/50 隻</span>
+                    </span>
+                  </button>
+                  ${profiles.list.length > 1 ? `<button type="button" class="kc-user-del" data-delete-user="${esc(u.id)}" title="刪除此使用者">🗑</button>` : ""}
+                </div>
+              `;
+            }).join("")}
+          </div>
+
+          <div class="kc-user-section">
+            <div class="kc-user-sec-title">✏️ 修改目前名字（${esc(active.avatar)} ${esc(active.name)}）</div>
+            <form id="kc-rename-user-form" class="kc-user-form">
+              <input type="text" id="kc-rename-user-input" class="kc-user-input" maxlength="12" value="${esc(active.name)}" placeholder="輸入新名字" />
+              <button type="submit" class="kc-mini-btn primary">儲存名字</button>
+            </form>
+          </div>
+
+          <div class="kc-user-section">
+            <div class="kc-user-sec-title">➕ 新增一位使用者</div>
+            <div class="kc-avatar-picker" role="group" aria-label="選擇頭像">
+              ${USER_AVATARS.map((av) => `<button type="button" class="kc-ava-btn ${state.newUserAvatar === av ? "active" : ""}" data-pick-avatar="${av}">${av}</button>`).join("")}
+            </div>
+            <form id="kc-add-user-form" class="kc-user-form">
+              <input type="text" id="kc-add-user-input" class="kc-user-input" maxlength="12" placeholder="輸入名字（例如：妹妹、小晴、哥哥）" autocomplete="off" />
+              <button type="submit" class="kc-btn primary" style="padding:8px 14px; font-size:14px;">新增並切換</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   // ==========================================================================
   // Event Binding
   // ==========================================================================
@@ -3519,6 +4010,8 @@
         state.quizPicked = idx;
         if (q.options[idx].correct) {
           state.quizScore++;
+          state.chineseQuizStars = (state.chineseQuizStars || 0) + 1;
+          savePersisted();
           playChime("ok");
         } else {
           playChime("err");
@@ -3554,6 +4047,8 @@
     if (hwOk) {
       hwOk.onclick = () => {
         state.quizScore++;
+        state.chineseQuizStars = (state.chineseQuizStars || 0) + 1;
+        savePersisted();
         state.quizIdx++;
         state.quizHwRevealed = false;
         playChime("ok");
@@ -4001,6 +4496,8 @@
         state.mathQuizPicked = idx;
         if (String(q.choices[idx]) === String(q.answer)) {
           state.mathQuizScore++;
+          state.mathStars = (state.mathStars || 0) + 1;
+          savePersisted();
           playChime("ok");
         } else {
           playChime("err");
@@ -4052,6 +4549,148 @@
     if (mWsAnsOnly) mWsAnsOnly.onchange = (e) => { state.mathWsAnsOnly = e.target.checked; render(); };
     const mWsPrint = document.getElementById("kc-math-ws-print");
     if (mWsPrint) mWsPrint.onclick = () => window.print();
+
+    // Monster Gacha & Collection events
+    const openMonsters = document.getElementById("kc-open-monsters");
+    if (openMonsters) {
+      openMonsters.onclick = () => {
+        stopStrokeAnim();
+        state.subject = "monsters";
+        savePersisted();
+        render();
+      };
+    }
+    const drawBtn = document.getElementById("kc-monster-draw");
+    if (drawBtn) drawBtn.onclick = () => performMonsterDraw();
+    const drawAgainBtn = document.getElementById("kc-monster-draw-again");
+    if (drawAgainBtn) drawAgainBtn.onclick = () => performMonsterDraw();
+    document.querySelectorAll("[data-monster-filter]").forEach((btn) => {
+      btn.onclick = () => {
+        state.monsterFilter = btn.dataset.monsterFilter;
+        render();
+      };
+    });
+    document.querySelectorAll("[data-monster-inspect]").forEach((el) => {
+      el.onclick = () => {
+        state.monsterInspectId = Number(el.dataset.monsterInspect);
+        render();
+      };
+    });
+    document.querySelectorAll("[data-set-buddy]").forEach((btn) => {
+      btn.onclick = () => {
+        state.buddyMonsterId = Number(btn.dataset.setBuddy);
+        savePersisted();
+        playChime("ok");
+        render();
+      };
+    });
+    const mClose = document.getElementById("kc-monster-modal-close");
+    if (mClose) {
+      mClose.onclick = () => {
+        state.monsterReveal = null;
+        state.monsterInspectId = null;
+        render();
+      };
+    }
+    const mBg = document.getElementById("kc-monster-modal-bg");
+    if (mBg) {
+      mBg.onclick = (e) => {
+        if (e.target === mBg) {
+          state.monsterReveal = null;
+          state.monsterInspectId = null;
+          render();
+        }
+      };
+    }
+
+    // User Switcher Modal events
+    const openUserBtn = document.getElementById("kc-open-user-modal");
+    if (openUserBtn) {
+      openUserBtn.onclick = () => {
+        state.userModalOpen = true;
+        render();
+      };
+    }
+    const closeUserBtn = document.getElementById("kc-user-modal-close");
+    if (closeUserBtn) {
+      closeUserBtn.onclick = () => {
+        state.userModalOpen = false;
+        render();
+      };
+    }
+    const userBg = document.getElementById("kc-user-modal-bg");
+    if (userBg) {
+      userBg.onclick = (e) => {
+        if (e.target === userBg) {
+          state.userModalOpen = false;
+          render();
+        }
+      };
+    }
+    document.querySelectorAll("[data-switch-user]").forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.dataset.switchUser;
+        if (id === profiles.activeId) {
+          state.userModalOpen = false;
+          render();
+        } else {
+          switchProfile(id);
+        }
+      };
+    });
+    document.querySelectorAll("[data-delete-user]").forEach((btn) => {
+      btn.onclick = () => {
+        if (profiles.list.length <= 1) return;
+        const id = btn.dataset.deleteUser;
+        const target = profiles.list.find((u) => u.id === id);
+        if (!target) return;
+        if (!window.confirm(`確定要刪除使用者「${target.name}」與他的練習紀錄嗎？`)) return;
+        profiles.list = profiles.list.filter((u) => u.id !== id);
+        try { localStorage.removeItem(getProfileStorageKey(id)); } catch (_) {}
+        if (profiles.activeId === id) {
+          profiles.activeId = profiles.list[0].id;
+          saveProfiles();
+          switchProfile(profiles.activeId);
+        } else {
+          saveProfiles();
+          render();
+        }
+      };
+    });
+    document.querySelectorAll("[data-pick-avatar]").forEach((btn) => {
+      btn.onclick = () => {
+        state.newUserAvatar = btn.dataset.pickAvatar;
+        render();
+      };
+    });
+    const renameForm = document.getElementById("kc-rename-user-form");
+    if (renameForm) {
+      renameForm.onsubmit = (e) => {
+        e.preventDefault();
+        const inp = document.getElementById("kc-rename-user-input");
+        const val = inp ? inp.value.trim().slice(0, 12) : "";
+        if (!val) return;
+        const act = getActiveProfile();
+        act.name = val;
+        saveProfiles();
+        playChime("ok");
+        render();
+      };
+    }
+    const addForm = document.getElementById("kc-add-user-form");
+    if (addForm) {
+      addForm.onsubmit = (e) => {
+        e.preventDefault();
+        const inp = document.getElementById("kc-add-user-input");
+        const val = inp ? inp.value.trim().slice(0, 12) : "";
+        if (!val) return;
+        const newId = "u_" + Date.now();
+        profiles.list.push({ id: newId, name: val, avatar: state.newUserAvatar || "🐱" });
+        saveProfiles();
+        playChime("ok");
+        switchProfile(newId);
+      };
+    }
   }
 
   // Boot
