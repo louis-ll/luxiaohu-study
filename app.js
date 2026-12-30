@@ -336,26 +336,12 @@
   }
 
   // ==========================================================================
-  // Cute SVG Mascot (Warm Taiwanese Stationery Style Girl Portrait)
+  // 陸小虎專屬手繪老虎 Logo
   // ==========================================================================
-  const MASCOT_SVG = `
-    <svg viewBox="0 0 64 64" width="50" height="50" aria-hidden="true">
-      <circle cx="32" cy="32" r="32" fill="#f9ece8"/>
-      <path d="M13 38 C13 18, 22 10, 32 10 C42 10, 51 18, 51 38 L53 56 L11 56 Z" fill="#5b4640"/>
-      <path d="M18 54 C20 46, 44 46, 46 54 L48 64 L16 64 Z" fill="#96d6d4"/>
-      <path d="M27 49 L32 55 L37 49 Z" fill="#ffffff"/>
-      <circle cx="32" cy="33" r="14.5" fill="#fde2d2"/>
-      <path d="M17 31 C18 19, 25 14, 32 14 C39 14, 46 19, 47 31 C43 26, 38 24, 33 24 C27 24, 21 26, 17 31 Z" fill="#5b4640"/>
-      <rect x="39" y="19" width="7" height="3.2" rx="1.6" transform="rotate(18 42 20)" fill="#eb57ad"/>
-      <circle cx="26.5" cy="34.5" r="1.9" fill="#3d3131"/>
-      <circle cx="37.5" cy="34.5" r="1.9" fill="#3d3131"/>
-      <circle cx="27.2" cy="33.8" r="0.6" fill="#fff"/>
-      <circle cx="38.2" cy="33.8" r="0.6" fill="#fff"/>
-      <ellipse cx="22.5" cy="38" rx="2.8" ry="1.6" fill="#f5a5a5" opacity="0.7"/>
-      <ellipse cx="41.5" cy="38" rx="2.8" ry="1.6" fill="#f5a5a5" opacity="0.7"/>
-      <path d="M29 40 Q32 43.2 35 40" stroke="#a65249" stroke-width="1.8" fill="none" stroke-linecap="round"/>
-    </svg>
-  `;
+  function getLogoHtml() {
+    const src = (typeof window !== "undefined" && window.LUXIAOHU_LOGO_SRC) || "./luxiaohu-logo.png";
+    return `<img src="${src}" alt="陸小虎手繪老虎 Logo" />`;
+  }
 
   // ==========================================================================
   // Main Render Function
@@ -371,7 +357,7 @@
     root.innerHTML = `
       <div class="kc-app">
         <div class="kc-top-strip kc-no-print">
-          國小國語生字・注音・部首・筆順・成語與練習卷 <strong>快樂自主學習站</strong>
+          <strong>陸小虎國語學習站</strong>・國小國語生字、直排注音、部首、筆順、成語與 A4 練習卷
         </div>
 
         <div class="kc-wrap">
@@ -390,7 +376,7 @@
           </main>
 
           <footer class="kc-footer kc-no-print">
-            國小國語生字學習站・支援南一、康軒、翰林一至六年級生字總覽、筆順描紅、部首成語小測驗與 A4 練習卷列印。練習紀錄自動儲存在此瀏覽器中。
+            陸小虎國語學習站・支援南一、康軒、翰林一至六年級 115 上學期完整課次、筆順描紅、部首成語小測驗與 A4 練習卷列印。練習紀錄自動儲存在此瀏覽器中。
           </footer>
         </div>
 
@@ -413,11 +399,11 @@
     return `
       <header class="kc-header kc-no-print">
         <div class="kc-brand" id="kc-brand-home" title="回到生字總覽">
-          <div class="kc-avatar">${MASCOT_SVG}</div>
+          <div class="kc-avatar">${getLogoHtml()}</div>
           <div>
-            <h1 class="kc-brand-title">國語生字學習站</h1>
-            <div class="kc-brand-sub">基本功打底練習・陪孩子快樂學國語</div>
-            <div class="kc-brand-en">KIDS CHINESE E-LEARNING</div>
+            <h1 class="kc-brand-title">陸小虎國語學習站</h1>
+            <div class="kc-brand-sub">陪陸小虎快樂打底・每日進步一點點</div>
+            <div class="kc-brand-en">LU XIAO HU · CHINESE E-LEARNING</div>
           </div>
         </div>
 
